@@ -21,10 +21,15 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
         present()
 
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            let t = self.telemetry.sample()
-            self.rootView?.updateTelemetry(t)
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let self = self else { return }
+                let t = self.telemetry.sample()
+                DispatchQueue.main.async {
+                    self.rootView?.updateTelemetry(t)
+                }
+            }
         }
     }
 
@@ -136,6 +141,7 @@ final class AwesomeTouchBarView: NSView {
 
     // Normal mode: Extra Modules
     private let inputWidget = InputSourceWidgetView()
+    private let caffeineWidget = CaffeineWidgetView()
 
     // Normal mode: Telemetry
     private let cpuModeWidget = CpuPowerProfileWidgetView()
@@ -257,18 +263,46 @@ final class AwesomeTouchBarView: NSView {
             hudSymbolForState: { v, muted in muted ? "speaker.slash.fill" : (v < 0.01 ? "speaker.fill" : "speaker.wave.3.fill") },
             tintForState: { _, muted in muted ? TBTheme.crit : TBTheme.textPrimary },
             offText: "MUTE",
-            onTap: { [weak self] in self?.onOpenVolume() }
+            onTap: { [weak self] in
+                SystemAudio.toggleMute()
+                self?.volBtn.update()
+                let muted = SystemAudio.isMuted()
+                let vol = SystemAudio.getVolume()
+                let pct = Int((vol * 100).rounded())
+                ScreenHUDController.shared.show(
+                    symbol: muted ? "speaker.slash.fill" : (pct == 0 ? "speaker.fill" : "speaker.wave.3.fill"),
+                    value: muted ? 0 : vol,
+                    text: muted ? "MUTE" : "\(pct)%",
+                    accent: muted ? TBTheme.crit : TBTheme.textPrimary
+                )
+            }
         )
 
+        var lastDisplayLevel: Float = 0.65
         brightBtn.configure(
             getValue: { ATBGetDisplayBrightness() },
-            setValue: { ATBSetDisplayBrightness($0) },
-            isMutedOrOff: { false },
-            symbolForState: { _, _ in "sun.max.fill" },
-            hudSymbolForState: { _, _ in "sun.max.fill" },
-            tintForState: { _, _ in TBTheme.warn },
-            offText: "0%",
-            onTap: { [weak self] in self?.onOpenBrightness() }
+            setValue: { val in
+                if val > 0.02 { lastDisplayLevel = val }
+                ATBSetDisplayBrightness(val)
+            },
+            isMutedOrOff: { ATBGetDisplayBrightness() <= 0.01 },
+            symbolForState: { _, isOff in isOff ? "sun.min" : "sun.max.fill" },
+            hudSymbolForState: { _, isOff in isOff ? "sun.min" : "sun.max.fill" },
+            tintForState: { _, isOff in isOff ? TBTheme.textSecondary : TBTheme.warn },
+            offText: "OFF",
+            onTap: { [weak self] in
+                let cur = ATBGetDisplayBrightness()
+                let next: Float = cur > 0.02 ? 0.0 : max(0.25, lastDisplayLevel)
+                if cur > 0.02 { lastDisplayLevel = cur }
+                ATBSetDisplayBrightness(next)
+                self?.brightBtn.update()
+                ScreenHUDController.shared.show(
+                    symbol: next <= 0.01 ? "sun.min" : "sun.max.fill",
+                    value: next,
+                    text: next <= 0.01 ? "OFF" : "\(Int((next * 100).rounded()))%",
+                    accent: next <= 0.01 ? TBTheme.textSecondary : TBTheme.warn
+                )
+            }
         )
 
         var lastKbdLevel: Float = 0.5
@@ -311,7 +345,7 @@ final class AwesomeTouchBarView: NSView {
         leftSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         normalStack.addArrangedSubview(leftSpacer)
 
-        for v in [cpuModeWidget, storageRamWidget, cpuFanWidget, batWidget, inputWidget, volBtn, brightBtn, kbdBtn, powerBtn, clockWidget] {
+        for v in [cpuModeWidget, storageRamWidget, cpuFanWidget, batWidget, inputWidget, caffeineWidget, volBtn, brightBtn, kbdBtn, powerBtn, clockWidget] {
             v.setContentHuggingPriority(.required, for: .horizontal)
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
             normalStack.addArrangedSubview(v)
@@ -694,7 +728,13 @@ private final class CpuFanWidgetView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private var lastCacheKey: String = ""
+
     func update(cpuPercent: Double, cpuGHz: Double, cpuTempC: Double, powerWatts: Double, fanRPM: Int) {
+        let key = "\(Int(cpuPercent.rounded()))|\(Int((cpuGHz * 10).rounded()))|\(Int(cpuTempC.rounded()))|\(Int((powerWatts * 10).rounded()))|\(fanRPM)"
+        if key == lastCacheKey { return }
+        lastCacheKey = key
+
         let color = TBTheme.metricColor(for: cpuPercent)
         let f = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
         let fBold = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
@@ -1041,7 +1081,13 @@ private final class StorageRamWidgetView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private var lastCacheKey: String = ""
+
     func update(diskUsedGB: Double, diskTotalGB: Double, ramUsedGB: Double, ramTotalGB: Double, ramPercent: Double) {
+        let key = "\(Int(diskUsedGB.rounded()))|\(Int((ramUsedGB * 10).rounded()))|\(Int(ramPercent.rounded()))"
+        if key == lastCacheKey { return }
+        lastCacheKey = key
+
         let f = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
         let fBold = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
 
@@ -1390,8 +1436,12 @@ private final class BatteryWidgetView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var lastBatteryState: (Int, Bool) = (-1, false)
+
     func update(percent: Int, isCharging: Bool, isPluggedIn: Bool) {
         let clamped = max(0, min(100, percent))
+        if lastBatteryState.0 == clamped && lastBatteryState.1 == isCharging { return }
+        lastBatteryState = (clamped, isCharging)
         let color: NSColor
         if isCharging {
             color = TBTheme.warn
@@ -1828,14 +1878,22 @@ private final class TouchScrubButtonView: NSView {
         )
     }
 
+    private var lastRenderedKey: String = ""
+
     func update() {
         let val = getValue()
         let off = isMutedOrOff()
         let pct = Int((val * 100).rounded())
-        iconView.image = NSImage(systemSymbolName: symbolForState(val, off), accessibilityDescription: nil)?
+        let sym = symbolForState(val, off)
+        let text = off ? offText : "\(pct)%"
+        let key = "\(sym)|\(text)|\(off)"
+        if key == lastRenderedKey { return }
+        lastRenderedKey = key
+
+        iconView.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
         iconView.contentTintColor = tintForState(val, off)
-        pctLabel.stringValue = off ? offText : "\(pct)%"
+        pctLabel.stringValue = text
         pctLabel.textColor = off ? (offText == "MUTE" ? TBTheme.crit : TBTheme.textMuted) : TBTheme.textSecondary
     }
 }
@@ -1898,8 +1956,13 @@ private final class ClockWidgetView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private var lastSecond: Int = -1
+
     func update() {
         let now = Date()
+        let sec = Int(now.timeIntervalSince1970)
+        if sec == lastSecond { return }
+        lastSecond = sec
         timeLabel.stringValue = timeFormatter.string(from: now)
         dateLabel.stringValue = dateFormatter.string(from: now)
     }
@@ -2015,12 +2078,16 @@ private final class InputSourceWidgetView: NSButton {
             return
         }
         let id = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
+        let nextTitle: String
         if id.lowercased().contains("russian") {
-            title = "🇷🇺"
+            nextTitle = "🇷🇺"
         } else if id.lowercased().contains("abc") || id.lowercased().contains("us") || id.lowercased().contains("english") {
-            title = "🇺🇸"
+            nextTitle = "🇺🇸"
         } else {
-            title = String(id.split(separator: ".").last?.prefix(2) ?? "EN").uppercased()
+            nextTitle = String(id.split(separator: ".").last?.prefix(2) ?? "EN").uppercased()
+        }
+        if title != nextTitle {
+            title = nextTitle
         }
     }
 
@@ -2142,54 +2209,32 @@ private final class PomodoroWidgetView: NSButton {
 private final class CaffeineWidgetView: NSButton {
     private var assertionID: IOPMAssertionID = 0
     private var active = false
+    private var steamTimer: Timer?
+    private var steamPhase: CGFloat = 0
+    private let statusBar = NSView()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         isBordered = false
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(srgbRed: 0x1C/255.0, green: 0x1C/255.0, blue: 0x1E/255.0, alpha: 1).cgColor
-        layer?.cornerRadius = 8
+        TBTheme.styleSegment(self)
         title = ""
-        image = NSImage(systemSymbolName: "cup.saucer.fill", accessibilityDescription: nil)
         imagePosition = .imageOnly
-        contentTintColor = NSColor(white: 0.65, alpha: 1)
         target = self
         action = #selector(onTap)
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 26).isActive = true
-        widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-        setContentHuggingPriority(.defaultLow, for: .horizontal)
-    }
+        widthAnchor.constraint(equalToConstant: 30).isActive = true
 
-    private static func makeOpenAIIcon(size: CGFloat) -> NSImage {
-        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let cx = rect.midX
-            let cy = rect.midY
-            let r = size * 0.24
-            ctx.setStrokeColor(NSColor(srgbRed: 0.95, green: 0.95, blue: 0.97, alpha: 1).cgColor)
-            ctx.setLineWidth(1.35)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
+        statusBar.wantsLayer = true
+        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(statusBar)
+        NSLayoutConstraint.activate([
+            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            statusBar.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight)
+        ])
 
-            for i in 0..<6 {
-                let angle = CGFloat(i) * (.pi / 3.0)
-                ctx.saveGState()
-                ctx.translateBy(x: cx, y: cy)
-                ctx.rotate(by: angle)
-                let path = CGMutablePath()
-                path.addRoundedRect(
-                    in: CGRect(x: -r * 0.55, y: 0.6, width: r * 1.1, height: size * 0.38),
-                    cornerWidth: r * 0.55,
-                    cornerHeight: r * 0.55
-                )
-                ctx.addPath(path)
-                ctx.strokePath()
-                ctx.restoreGState()
-            }
-            return true
-        }
-        return img
+        renderIdleCup()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -2199,7 +2244,11 @@ private final class CaffeineWidgetView: NSButton {
             IOPMAssertionRelease(assertionID)
             assertionID = 0
             active = false
-            contentTintColor = NSColor(white: 0.65, alpha: 1)
+            steamTimer?.invalidate()
+            steamTimer = nil
+            layer?.backgroundColor = TBTheme.surface.cgColor
+            statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+            renderIdleCup()
         } else {
             let res = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypeNoDisplaySleep as CFString,
@@ -2209,9 +2258,110 @@ private final class CaffeineWidgetView: NSButton {
             )
             if res == kIOReturnSuccess {
                 active = true
-                contentTintColor = .systemYellow
+                layer?.backgroundColor = TBTheme.surfaceRaised.cgColor
+                statusBar.layer?.backgroundColor = TBTheme.warn.cgColor
+                startSteamAnimation()
             }
         }
+        ScreenHUDController.shared.show(
+            symbol: active ? "cup.and.saucer.fill" : "cup.and.saucer",
+            value: active ? 1.0 : 0.0,
+            text: active ? "AWAKE" : "SLEEP",
+            accent: active ? TBTheme.warn : TBTheme.textSecondary
+        )
+    }
+
+    private func renderIdleCup() {
+        let size = NSSize(width: 22, height: 22)
+        let img = NSImage(size: size, flipped: false) { rect in
+            if let cup = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)) {
+                let tinted = NSImage(size: cup.size, flipped: false) { r in
+                    cup.draw(in: r)
+                    TBTheme.textSecondary.set()
+                    r.fill(using: .sourceAtop)
+                    return true
+                }
+                tinted.draw(in: NSRect(
+                    x: (rect.width - cup.size.width) / 2,
+                    y: (rect.height - cup.size.height) / 2 + 1,
+                    width: cup.size.width,
+                    height: cup.size.height
+                ))
+            }
+            if let zzz = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 6.5, weight: .semibold)) {
+                let tinted = NSImage(size: zzz.size, flipped: false) { r in
+                    zzz.draw(in: r)
+                    TBTheme.textMuted.set()
+                    r.fill(using: .sourceAtop)
+                    return true
+                }
+                tinted.draw(in: NSRect(x: rect.maxX - zzz.size.width - 1, y: rect.maxY - zzz.size.height - 1, width: zzz.size.width, height: zzz.size.height))
+            }
+            return true
+        }
+        img.isTemplate = false
+        image = img
+    }
+
+    private func startSteamAnimation() {
+        steamTimer?.invalidate()
+        renderSteamingCup()
+        steamTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self = self, self.active else { return }
+            self.steamPhase += 0.35
+            if self.steamPhase > .pi * 2 { self.steamPhase -= .pi * 2 }
+            self.renderSteamingCup()
+        }
+    }
+
+    private func renderSteamingCup() {
+        let size = NSSize(width: 22, height: 24)
+        let phase = steamPhase
+        let img = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+
+            // Draw cup at bottom
+            if let cup = NSImage(systemSymbolName: "cup.and.saucer.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)) {
+                let tinted = NSImage(size: cup.size, flipped: false) { r in
+                    cup.draw(in: r)
+                    TBTheme.warn.set()
+                    r.fill(using: .sourceAtop)
+                    return true
+                }
+                let cw = cup.size.width
+                let ch = cup.size.height
+                tinted.draw(in: NSRect(x: (rect.width - cw) / 2, y: 1, width: cw, height: ch))
+            }
+
+            // Draw 3 rising animated steam wisps above the cup
+            ctx.setLineWidth(1.1)
+            ctx.setLineCap(.round)
+            let offsets: [CGFloat] = [-3.5, 0, 3.5]
+            for (i, ox) in offsets.enumerated() {
+                let p = phase + CGFloat(i) * 1.4
+                let rise = (sin(p) + 1.0) * 0.5
+                let baseY: CGFloat = 14.5 + rise * 1.5
+                let topY: CGFloat = baseY + 6.5
+                let x = rect.midX + ox - 1.0
+                let sway = cos(p) * 1.4
+
+                ctx.setStrokeColor(TBTheme.warn.withAlphaComponent(0.45 + 0.45 * (1.0 - rise)).cgColor)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: x, y: baseY))
+                ctx.addCurve(
+                    to: CGPoint(x: x + sway * 0.4, y: topY),
+                    control1: CGPoint(x: x - sway, y: baseY + 2.2),
+                    control2: CGPoint(x: x + sway, y: baseY + 4.4)
+                )
+                ctx.strokePath()
+            }
+            return true
+        }
+        img.isTemplate = false
+        image = img
     }
 }
 

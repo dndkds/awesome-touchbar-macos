@@ -34,6 +34,11 @@ final class TelemetryMonitor {
 
     private let smc = SMCReader()
 
+    private var cachedDiskTime: Date?
+    private var cachedDisk: (freeGB: Double, usedGB: Double, totalGB: Double) = (0, 0, 0)
+    private var cachedBatTime: Date?
+    private var cachedBat: (percent: Int, charging: Bool, pluggedIn: Bool) = (100, false, false)
+
     func sample() -> SystemTelemetry {
         var t = SystemTelemetry()
         t.cpuPercent = readCPUPercent()
@@ -44,17 +49,34 @@ final class TelemetryMonitor {
         t.ramTotalGB = ram.totalGB
         t.ramPercent = ram.percent
         t.fanRPM = Int(ATBReadFanRPM())
-        let bat = readBattery()
-        t.batteryPercent = bat.percent
-        t.isCharging = bat.charging
-        t.isPluggedIn = bat.pluggedIn
-        let net = readNetworkSpeed()
-        t.netDownKBps = net.downKBps
-        t.netUpKBps = net.upKBps
-        let disk = readDiskGB()
-        t.diskFreeGB = disk.freeGB
-        t.diskUsedGB = disk.usedGB
-        t.diskTotalGB = disk.totalGB
+
+        let now = Date()
+        if let lastBat = cachedBatTime, now.timeIntervalSince(lastBat) < 5.0 {
+            t.batteryPercent = cachedBat.percent
+            t.isCharging = cachedBat.charging
+            t.isPluggedIn = cachedBat.pluggedIn
+        } else {
+            let bat = readBattery()
+            cachedBat = bat
+            cachedBatTime = now
+            t.batteryPercent = bat.percent
+            t.isCharging = bat.charging
+            t.isPluggedIn = bat.pluggedIn
+        }
+
+        if let lastDisk = cachedDiskTime, now.timeIntervalSince(lastDisk) < 15.0 {
+            t.diskFreeGB = cachedDisk.freeGB
+            t.diskUsedGB = cachedDisk.usedGB
+            t.diskTotalGB = cachedDisk.totalGB
+        } else {
+            let disk = readDiskGB()
+            cachedDisk = disk
+            cachedDiskTime = now
+            t.diskFreeGB = disk.freeGB
+            t.diskUsedGB = disk.usedGB
+            t.diskTotalGB = disk.totalGB
+        }
+
         t.powerWatts = readPowerWatts()
         return t
     }
