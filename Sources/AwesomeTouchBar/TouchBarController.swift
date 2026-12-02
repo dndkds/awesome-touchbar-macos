@@ -138,6 +138,7 @@ final class AwesomeTouchBarView: NSView {
     private let inputWidget = InputSourceWidgetView()
 
     // Normal mode: Telemetry
+    private let cpuModeWidget = CpuPowerProfileWidgetView()
     private let storageRamWidget = StorageRamWidgetView()
     private let cpuFanWidget = CpuFanWidgetView()
     private let batWidget = BatteryWidgetView()
@@ -310,7 +311,7 @@ final class AwesomeTouchBarView: NSView {
         leftSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         normalStack.addArrangedSubview(leftSpacer)
 
-        for v in [storageRamWidget, cpuFanWidget, batWidget, inputWidget, volBtn, brightBtn, kbdBtn, powerBtn, clockWidget] {
+        for v in [cpuModeWidget, storageRamWidget, cpuFanWidget, batWidget, inputWidget, volBtn, brightBtn, kbdBtn, powerBtn, clockWidget] {
             v.setContentHuggingPriority(.required, for: .horizontal)
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
             normalStack.addArrangedSubview(v)
@@ -720,6 +721,234 @@ private final class CpuFanWidgetView: NSView {
         barFill.layer?.backgroundColor = color.cgColor
         let totalW = max(1, barBg.bounds.width)
         fillWidthConstraint?.constant = totalW * CGFloat(max(0, min(100, cpuPercent)) / 100.0)
+    }
+}
+
+// MARK: - CPU Power Mode (MMIOShift)
+
+private enum CPUPowerMode: String, CaseIterable {
+    case eco = "eco"
+    case stock = "stock"
+    case balanced = "balanced"
+    case max = "max"
+    case ultra = "ultra"
+
+    var shortTitle: String {
+        switch self {
+        case .eco: return "Эко"
+        case .stock: return "Сток"
+        case .balanced: return "Баланс"
+        case .max: return "Максимум"
+        case .ultra: return "Ультра"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .eco: return "Эко (10W, без Turbo)"
+        case .stock: return "Сток (15W, тихий)"
+        case .balanced: return "Баланс (25W/35W)"
+        case .max: return "Максимум (35W/45W)"
+        case .ultra: return "Ультра (45W/60W)"
+        }
+    }
+
+    var bottomDetail: String {
+        switch self {
+        case .eco: return "Turbo: OFF · 10W"
+        case .stock: return "Turbo: ON · 15W"
+        case .balanced: return "Turbo: ON · 25/35W"
+        case .max: return "Turbo: ON · 35/45W"
+        case .ultra: return "Turbo: ON · 45/60W"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .eco: return "battery.100"
+        case .stock: return "leaf.fill"
+        case .balanced: return "gauge.medium"
+        case .max: return "bolt.fill"
+        case .ultra: return "flame.fill"
+        }
+    }
+
+    var accent: NSColor {
+        switch self {
+        case .eco, .stock: return TBTheme.ok
+        case .balanced: return TBTheme.textPrimary
+        case .max: return TBTheme.warn
+        case .ultra: return TBTheme.crit
+        }
+    }
+
+    var levelPercent: Double {
+        switch self {
+        case .eco: return 20
+        case .stock: return 40
+        case .balanced: return 60
+        case .max: return 80
+        case .ultra: return 100
+        }
+    }
+}
+
+private final class CpuPowerProfileWidgetView: NSView {
+    private static let modeDefaultsKey = "atb_cpu_power_mode"
+    private static let scriptPath = "/Users/arthur/Downloads/MMIOShift/apply_mode.sh"
+
+    private let iconView = NSImageView()
+    private let topLabel = NSTextField(labelWithString: "Mode: Максимум")
+    private let bottomLabel = NSTextField(labelWithString: "Turbo: ON · 35/45W")
+    private let barBg = NSView()
+    private let barFill = NSView()
+    private var fillWidthConstraint: NSLayoutConstraint?
+
+    private var currentMode: CPUPowerMode = {
+        if let raw = UserDefaults.standard.string(forKey: modeDefaultsKey),
+           let m = CPUPowerMode(rawValue: raw) {
+            return m
+        }
+        return .max
+    }()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        TBTheme.styleSegment(self)
+        allowedTouchTypes = [.direct]
+
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        topLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        topLabel.textColor = TBTheme.textPrimary
+        topLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        bottomLabel.font = .monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
+        bottomLabel.textColor = TBTheme.textSecondary
+        bottomLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        barBg.wantsLayer = true
+        barBg.layer?.backgroundColor = TBTheme.hairline.cgColor
+        barBg.translatesAutoresizingMaskIntoConstraints = false
+
+        barFill.wantsLayer = true
+        barFill.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(topLabel)
+        addSubview(bottomLabel)
+        addSubview(barBg)
+        barBg.addSubview(barFill)
+
+        let wc = barFill.widthAnchor.constraint(equalToConstant: 0)
+        self.fillWidthConstraint = wc
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
+            iconView.widthAnchor.constraint(equalToConstant: 11),
+            iconView.heightAnchor.constraint(equalToConstant: 11),
+
+            topLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            topLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 5),
+            topLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+
+            bottomLabel.topAnchor.constraint(equalTo: topLabel.bottomAnchor, constant: 1),
+            bottomLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 5),
+            bottomLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            bottomLabel.bottomAnchor.constraint(equalTo: barBg.topAnchor, constant: -2),
+
+            barBg.leadingAnchor.constraint(equalTo: leadingAnchor),
+            barBg.trailingAnchor.constraint(equalTo: trailingAnchor),
+            barBg.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight),
+            barBg.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            barFill.leadingAnchor.constraint(equalTo: barBg.leadingAnchor),
+            barFill.topAnchor.constraint(equalTo: barBg.topAnchor),
+            barFill.bottomAnchor.constraint(equalTo: barBg.bottomAnchor),
+            wc
+        ])
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(onTap))
+        click.allowedTouchTypes = [.direct]
+        addGestureRecognizer(click)
+
+        renderMode()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func layout() {
+        super.layout()
+        updateBarWidth()
+    }
+
+    private func updateBarWidth() {
+        let totalW = max(1, barBg.bounds.width)
+        fillWidthConstraint?.constant = totalW * CGFloat(currentMode.levelPercent / 100.0)
+    }
+
+    private func renderMode() {
+        iconView.image = NSImage(systemSymbolName: currentMode.symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
+        iconView.contentTintColor = currentMode.accent
+
+        let f = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        let fBold = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
+        let top = NSMutableAttributedString(
+            string: "Mode: ",
+            attributes: [.font: f, .foregroundColor: TBTheme.textSecondary]
+        )
+        top.append(NSAttributedString(
+            string: currentMode.shortTitle,
+            attributes: [.font: fBold, .foregroundColor: currentMode.accent]
+        ))
+        topLabel.attributedStringValue = top
+        bottomLabel.stringValue = currentMode.bottomDetail
+        barFill.layer?.backgroundColor = currentMode.accent.cgColor
+        updateBarWidth()
+    }
+
+    @objc private func onTap() {
+        let items: [GraphiteMenuItem] = CPUPowerMode.allCases.map { mode in
+            GraphiteMenuItem(
+                title: mode.menuTitle,
+                symbol: mode.symbol,
+                accent: mode == currentMode ? mode.accent : nil,
+                isActive: mode == currentMode
+            ) { [weak self] in
+                self?.applyMode(mode)
+            }
+        }
+        let initialIdx = CPUPowerMode.allCases.firstIndex(of: currentMode) ?? 0
+        GraphitePopupMenu.shared.show(items: items, width: 280, initialIndex: initialIdx)
+    }
+
+    private func applyMode(_ mode: CPUPowerMode) {
+        currentMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.modeDefaultsKey)
+        renderMode()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let task = Process()
+            task.launchPath = "/usr/bin/sudo"
+            task.arguments = ["-n", Self.scriptPath, mode.rawValue]
+            try? task.run()
+            task.waitUntilExit()
+            if task.terminationStatus != 0 {
+                let osa = Process()
+                osa.launchPath = "/usr/bin/osascript"
+                osa.arguments = ["-e", "do shell script \"\(Self.scriptPath) \(mode.rawValue)\" with administrator privileges"]
+                try? osa.run()
+                osa.waitUntilExit()
+            }
+        }
     }
 }
 
@@ -2061,53 +2290,36 @@ private final class WattageWidgetView: NSView {
 
 // MARK: - Power Menu (Keyboard Arrows + Enter + Esc + Mouse)
 
-private final class PowerMenuController {
-    static let shared = PowerMenuController()
+private struct GraphiteMenuItem {
+    let title: String
+    let symbol: String
+    let accent: NSColor?
+    let isActive: Bool
+    let action: () -> Void
+}
+
+private final class GraphitePopupMenu {
+    static let shared = GraphitePopupMenu()
 
     private var window: NSPanel?
+    private var items: [GraphiteMenuItem] = []
     private var rows: [(container: NSView, icon: NSImageView, title: NSTextField, keycap: NSTextField)] = []
     private var selectedIndex = 0
     private var keyMonitor: Any?
     private var clickMonitor: Any?
 
-    private let items: [(title: String, symbol: String, accent: NSColor?, action: () -> Void)] = [
-        ("Заблокировать", "lock.fill", nil, {
-            let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY)
-            if let sym = dlsym(handle, "SACLockScreenImmediate") {
-                let fn = unsafeBitCast(sym, to: (@convention(c) () -> Void).self)
-                fn()
-            }
-        }),
-        ("Сон", "moon.fill", nil, {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-            p.arguments = ["sleepnow"]
-            try? p.run()
-        }),
-        ("Перезагрузка", "arrow.clockwise", TBTheme.warn, {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            p.arguments = ["-e", "tell application \"System Events\" to restart"]
-            try? p.run()
-        }),
-        ("Выключить", "power", TBTheme.crit, {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            p.arguments = ["-e", "tell application \"System Events\" to shut down"]
-            try? p.run()
-        })
-    ]
-
-    func show() {
+    func show(items: [GraphiteMenuItem], width: CGFloat = 248, initialIndex: Int = 0) {
         if window != nil {
             close()
             return
         }
+        self.items = items
+        self.selectedIndex = max(0, min(items.count - 1, initialIndex))
 
-        let w: CGFloat = 248
-        let h: CGFloat = 196
+        let rowH: CGFloat = 36
+        let h: CGFloat = 8 + CGFloat(items.count) * rowH + CGFloat(max(0, items.count - 1)) * 4 + 28
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: h),
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
             defer: false
@@ -2118,7 +2330,7 @@ private final class PowerMenuController {
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        let bg = NSView(frame: NSRect(x: 0, y: 0, width: w, height: h))
+        let bg = NSView(frame: NSRect(x: 0, y: 0, width: width, height: h))
         bg.wantsLayer = true
         bg.layer?.backgroundColor = NSColor(srgbRed: 0x14/255.0, green: 0x14/255.0, blue: 0x18/255.0, alpha: 0.94).cgColor
         bg.layer?.cornerRadius = 16
@@ -2144,10 +2356,8 @@ private final class PowerMenuController {
             rowView.wantsLayer = true
             rowView.layer?.cornerRadius = 8
             rowView.translatesAutoresizingMaskIntoConstraints = false
-            rowView.heightAnchor.constraint(equalToConstant: 36).isActive = true
-
-            let click = NSClickGestureRecognizer(target: self, action: #selector(onRowClick(_:)))
-            rowView.addGestureRecognizer(click)
+            rowView.heightAnchor.constraint(equalToConstant: rowH).isActive = true
+            rowView.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(onRowClick(_:))))
 
             let icon = NSImageView()
             icon.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)?
@@ -2155,7 +2365,8 @@ private final class PowerMenuController {
             icon.imageScaling = .scaleProportionallyDown
             icon.translatesAutoresizingMaskIntoConstraints = false
 
-            let title = NSTextField(labelWithString: item.title)
+            let labelText = item.isActive ? "\(item.title)  ✓" : item.title
+            let title = NSTextField(labelWithString: labelText)
             title.font = .systemFont(ofSize: 13, weight: .medium)
             title.textColor = TBTheme.textPrimary
             title.translatesAutoresizingMaskIntoConstraints = false
@@ -2175,21 +2386,17 @@ private final class PowerMenuController {
             stack.addArrangedSubview(rowView)
             NSLayoutConstraint.activate([
                 rowView.widthAnchor.constraint(equalTo: stack.widthAnchor),
-
                 icon.leadingAnchor.constraint(equalTo: rowView.leadingAnchor, constant: 12),
                 icon.centerYAnchor.constraint(equalTo: rowView.centerYAnchor),
                 icon.widthAnchor.constraint(equalToConstant: 16),
                 icon.heightAnchor.constraint(equalToConstant: 16),
-
                 title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10),
                 title.centerYAnchor.constraint(equalTo: rowView.centerYAnchor),
-
                 keycap.trailingAnchor.constraint(equalTo: rowView.trailingAnchor, constant: -10),
                 keycap.centerYAnchor.constraint(equalTo: rowView.centerYAnchor),
                 keycap.widthAnchor.constraint(equalToConstant: 18),
                 keycap.heightAnchor.constraint(equalToConstant: 18)
             ])
-
             rows.append((rowView, icon, title, keycap))
         }
 
@@ -2206,12 +2413,11 @@ private final class PowerMenuController {
             footer.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -8)
         ])
 
-        selectedIndex = 0
         updateSelection()
 
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let f = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: f.midX - w / 2, y: f.midY - h / 2))
+            panel.setFrameOrigin(NSPoint(x: f.midX - width / 2, y: f.midY - h / 2))
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -2221,25 +2427,25 @@ private final class PowerMenuController {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
             guard let self = self else { return ev }
             switch ev.keyCode {
-            case 126: // Up
+            case 126:
                 self.selectedIndex = (self.selectedIndex - 1 + self.items.count) % self.items.count
                 self.updateSelection()
                 return nil
-            case 125: // Down
+            case 125:
                 self.selectedIndex = (self.selectedIndex + 1) % self.items.count
                 self.updateSelection()
                 return nil
-            case 18, 19, 20, 21: // 1, 2, 3, 4
-                let map = [18: 0, 19: 1, 20: 2, 21: 3]
-                if let idx = map[Int(ev.keyCode)] {
+            case 18, 19, 20, 21, 23: // 1..5
+                let map = [18: 0, 19: 1, 20: 2, 21: 3, 23: 4]
+                if let idx = map[Int(ev.keyCode)], idx < self.items.count {
                     self.trigger(index: idx)
                     return nil
                 }
                 return ev
-            case 36, 76: // Return / Enter
+            case 36, 76:
                 self.trigger(index: self.selectedIndex)
                 return nil
-            case 53: // Esc
+            case 53:
                 self.close()
                 return nil
             default:
@@ -2292,6 +2498,42 @@ private final class PowerMenuController {
         window?.orderOut(nil)
         window = nil
         rows.removeAll()
+        items.removeAll()
+    }
+}
+
+private final class PowerMenuController {
+    static let shared = PowerMenuController()
+
+    private let items: [GraphiteMenuItem] = [
+        GraphiteMenuItem(title: "Заблокировать", symbol: "lock.fill", accent: nil, isActive: false) {
+            let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY)
+            if let sym = dlsym(handle, "SACLockScreenImmediate") {
+                unsafeBitCast(sym, to: (@convention(c) () -> Void).self)()
+            }
+        },
+        GraphiteMenuItem(title: "Сон", symbol: "moon.fill", accent: nil, isActive: false) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+            p.arguments = ["sleepnow"]
+            try? p.run()
+        },
+        GraphiteMenuItem(title: "Перезагрузка", symbol: "arrow.clockwise", accent: TBTheme.warn, isActive: false) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            p.arguments = ["-e", "tell application \"System Events\" to restart"]
+            try? p.run()
+        },
+        GraphiteMenuItem(title: "Выключить", symbol: "power", accent: TBTheme.crit, isActive: false) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            p.arguments = ["-e", "tell application \"System Events\" to shut down"]
+            try? p.run()
+        }
+    ]
+
+    func show() {
+        GraphitePopupMenu.shared.show(items: items, width: 248, initialIndex: 0)
     }
 }
 
