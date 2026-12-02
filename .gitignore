@@ -1,0 +1,8 @@
+.DS_Store
+._*
+.build_clt/
+.build/
+*.app/
+*.zip
+.agents/
+MMIOShift/
