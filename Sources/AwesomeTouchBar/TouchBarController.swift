@@ -110,7 +110,9 @@ private enum TBTheme {
     static func styleSegment(_ view: NSView, raised: Bool = false) {
         view.wantsLayer = true
         view.layer?.backgroundColor = (raised ? surfaceRaised : surface).cgColor
-        view.layer?.cornerRadius = 0
+        view.layer?.cornerRadius = 4.5
+        view.layer?.cornerCurve = .continuous
+        view.layer?.masksToBounds = true
         view.layer?.borderWidth = 0
         view.translatesAutoresizingMaskIntoConstraints = false
         view.heightAnchor.constraint(equalToConstant: barHeight).isActive = true
@@ -148,7 +150,7 @@ final class AwesomeTouchBarView: NSView {
     private let cpuModeWidget = CpuPowerProfileWidgetView()
     private let storageRamWidget = StorageRamWidgetView()
     private let cpuFanWidget = CpuFanWidgetView()
-    private let batWidget = BatteryWidgetView()
+    private let batteryWidget = VerticalBatteryWidgetView()
     private let volBtn = TouchScrubButtonView()
     private let brightBtn = TouchScrubButtonView()
     private let kbdBtn = TouchScrubButtonView()
@@ -289,7 +291,7 @@ final class AwesomeTouchBarView: NSView {
             isMutedOrOff: { ATBGetDisplayBrightness() <= 0.01 },
             symbolForState: { _, isOff in isOff ? "sun.min" : "sun.max.fill" },
             hudSymbolForState: { _, isOff in isOff ? "sun.min" : "sun.max.fill" },
-            tintForState: { _, isOff in isOff ? TBTheme.textSecondary : TBTheme.warn },
+            tintForState: { _, isOff in isOff ? TBTheme.textPrimary : TBTheme.warn },
             offText: "OFF",
             onTap: { [weak self] in
                 let cur = ATBGetDisplayBrightness()
@@ -316,7 +318,7 @@ final class AwesomeTouchBarView: NSView {
             isMutedOrOff: { ATBGetKeyboardBrightness() <= 0.01 },
             symbolForState: { _, isOff in isOff ? "keyboard" : "keyboard.fill" },
             hudSymbolForState: { _, isOff in isOff ? "keyboard" : "keyboard.fill" },
-            tintForState: { _, isOff in isOff ? TBTheme.textSecondary : TBTheme.warn },
+            tintForState: { _, isOff in isOff ? TBTheme.textPrimary : TBTheme.warn },
             offText: "OFF",
             onTap: { [weak self] in
                 let cur = ATBGetKeyboardBrightness()
@@ -334,7 +336,7 @@ final class AwesomeTouchBarView: NSView {
         )
 
         let powerBtn = NSButton()
-        styleSymbolButton(powerBtn, symbol: "power", width: 38, action: #selector(onPowerMenu))
+        styleSymbolButton(powerBtn, symbol: "power", width: 24, action: #selector(onPowerMenu))
         powerBtn.contentTintColor = TBTheme.crit
 
         let expandWidth = widthAnchor.constraint(equalToConstant: 1000)
@@ -346,7 +348,7 @@ final class AwesomeTouchBarView: NSView {
         leftSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         normalStack.addArrangedSubview(leftSpacer)
 
-        for v in [handyWidget, cpuModeWidget, storageRamWidget, cpuFanWidget, batWidget, inputWidget, caffeineWidget, volBtn, brightBtn, kbdBtn, powerBtn, clockWidget] {
+        for v in [cpuModeWidget, storageRamWidget, cpuFanWidget, caffeineWidget, volBtn, brightBtn, kbdBtn, handyWidget, batteryWidget, inputWidget, clockWidget, powerBtn] {
             v.setContentHuggingPriority(.required, for: .horizontal)
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
             normalStack.addArrangedSubview(v)
@@ -487,7 +489,7 @@ final class AwesomeTouchBarView: NSView {
             ramTotalGB: t.ramTotalGB,
             ramPercent: t.ramPercent
         )
-        batWidget.update(percent: t.batteryPercent, isCharging: t.isCharging, isPluggedIn: t.isPluggedIn)
+        batteryWidget.updateBattery(percent: t.batteryPercent, isCharging: t.isCharging)
         volBtn.update()
         brightBtn.update()
         kbdBtn.update()
@@ -794,14 +796,18 @@ private enum CPUPowerMode: String, CaseIterable {
         }
     }
 
-    var bottomDetail: String {
+    var shortPower: String {
         switch self {
-        case .eco: return "Turbo: OFF · 10W"
-        case .stock: return "Turbo: ON · 15W"
-        case .balanced: return "Turbo: ON · 25/35W"
-        case .max: return "Turbo: ON · 35/45W"
-        case .ultra: return "Turbo: ON · 45/60W"
+        case .eco: return "10W"
+        case .stock: return "15W"
+        case .balanced: return "25/35W"
+        case .max: return "35/45W"
+        case .ultra: return "45/60W"
         }
+    }
+
+    var turboLabel: String {
+        self == .eco ? "Turbo OFF" : "Turbo ON"
     }
 
     var symbol: String {
@@ -834,13 +840,140 @@ private enum CPUPowerMode: String, CaseIterable {
     }
 }
 
+private final class VerticalBatteryWidgetView: NSView {
+    private let batBody = NSView()
+    private let batStack = NSStackView()
+    private var batSegments: [NSView] = []
+    private let batTip = NSView()
+    private let statusBar = NSView()
+
+    private var lastBatState: (Int, Bool) = (-1, false)
+    private var batPercent: Int = 100
+    private var batCharging: Bool = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        TBTheme.styleSegment(self)
+        allowedTouchTypes = [.direct]
+        widthAnchor.constraint(equalToConstant: 18).isActive = true
+
+        batTip.wantsLayer = true
+        batTip.layer?.backgroundColor = TBTheme.textSecondary.cgColor
+        batTip.layer?.cornerRadius = 0.8
+        batTip.translatesAutoresizingMaskIntoConstraints = false
+
+        batBody.wantsLayer = true
+        batBody.layer?.borderColor = TBTheme.textSecondary.cgColor
+        batBody.layer?.borderWidth = 1.1
+        batBody.layer?.cornerRadius = 2.0
+        batBody.translatesAutoresizingMaskIntoConstraints = false
+
+        batStack.orientation = .vertical
+        batStack.distribution = .fillEqually
+        batStack.spacing = 1.0
+        batStack.translatesAutoresizingMaskIntoConstraints = false
+        batSegments = (0..<5).map { _ in
+            let seg = NSView()
+            seg.wantsLayer = true
+            seg.layer?.backgroundColor = TBTheme.textSecondary.cgColor
+            seg.layer?.cornerRadius = 0.5
+            seg.translatesAutoresizingMaskIntoConstraints = false
+            return seg
+        }
+        for seg in batSegments.reversed() {
+            batStack.addArrangedSubview(seg)
+        }
+
+        statusBar.wantsLayer = true
+        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(batTip)
+        addSubview(batBody)
+        batBody.addSubview(batStack)
+        addSubview(statusBar)
+
+        NSLayoutConstraint.activate([
+            batTip.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            batTip.centerXAnchor.constraint(equalTo: centerXAnchor),
+            batTip.widthAnchor.constraint(equalToConstant: 4),
+            batTip.heightAnchor.constraint(equalToConstant: 2),
+
+            batBody.topAnchor.constraint(equalTo: batTip.bottomAnchor, constant: 1),
+            batBody.centerXAnchor.constraint(equalTo: centerXAnchor),
+            batBody.widthAnchor.constraint(equalToConstant: 8.5),
+            batBody.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -3),
+
+            batStack.topAnchor.constraint(equalTo: batBody.topAnchor, constant: 1.5),
+            batStack.leadingAnchor.constraint(equalTo: batBody.leadingAnchor, constant: 1.5),
+            batStack.trailingAnchor.constraint(equalTo: batBody.trailingAnchor, constant: -1.5),
+            batStack.bottomAnchor.constraint(equalTo: batBody.bottomAnchor, constant: -1.5),
+
+            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            statusBar.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight)
+        ])
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(onTap))
+        click.allowedTouchTypes = [.direct]
+        addGestureRecognizer(click)
+
+        updateBattery(percent: 100, isCharging: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    func updateBattery(percent: Int, isCharging: Bool) {
+        let clamped = max(0, min(100, percent))
+        if lastBatState.0 == clamped && lastBatState.1 == isCharging { return }
+        lastBatState = (clamped, isCharging)
+        batPercent = clamped
+        batCharging = isCharging
+        let litColor: NSColor = isCharging ? TBTheme.textPrimary : (clamped <= 15 ? TBTheme.textMuted : TBTheme.textSecondary)
+        let dimColor = NSColor(white: 1.0, alpha: 0.09)
+        let litCount = clamped <= 0 ? 0 : min(5, max(1, (clamped + 19) / 20))
+        for (idx, seg) in batSegments.enumerated() {
+            seg.layer?.backgroundColor = (idx < litCount ? litColor : dimColor).cgColor
+        }
+        statusBar.layer?.backgroundColor = (isCharging ? TBTheme.textSecondary : TBTheme.hairline).cgColor
+    }
+
+    @objc private func onTap() {
+        let sym = batCharging ? "battery.100.bolt" : "battery.100"
+        let text = batCharging ? "\(batPercent)% ⚡" : "\(batPercent)%"
+        ScreenHUDController.shared.show(
+            symbol: sym,
+            value: Float(batPercent) / 100.0,
+            text: text,
+            accent: TBTheme.textPrimary
+        )
+    }
+}
+
 private final class CpuPowerProfileWidgetView: NSView {
     private static let modeDefaultsKey = "atb_cpu_power_mode"
-    private static let scriptPath = "/Users/arthur/Downloads/MMIOShift/apply_mode.sh"
+    private static var scriptPath: String {
+        let candidates: [String?] = [
+            Bundle.main.resourcePath.map { "\($0)/PowerMode/apply_mode.sh" },
+            "/Library/Application Support/AwesomeTouchBar/PowerMode/apply_mode.sh",
+            NSHomeDirectory() + "/Downloads/MMIOShift/apply_mode.sh"
+        ]
+        for case let path? in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        return Bundle.main.resourcePath.map { "\($0)/PowerMode/apply_mode.sh" }
+            ?? "/Applications/AwesomeTouchBar.app/Contents/Resources/PowerMode/apply_mode.sh"
+    }
 
     private let iconView = NSImageView()
-    private let topLabel = NSTextField(labelWithString: "Mode: Максимум")
-    private let bottomLabel = NSTextField(labelWithString: "Turbo: ON · 35/45W")
+    private let topLabel = NSTextField(labelWithString: "Максимум · 35/45W")
+    private let bottomLabel = NSTextField(labelWithString: "Turbo ON")
     private let barBg = NSView()
     private let barFill = NSView()
     private var fillWidthConstraint: NSLayoutConstraint?
@@ -865,7 +998,7 @@ private final class CpuPowerProfileWidgetView: NSView {
         topLabel.textColor = TBTheme.textPrimary
         topLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        bottomLabel.font = .monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
+        bottomLabel.font = .monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
         bottomLabel.textColor = TBTheme.textSecondary
         bottomLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -886,18 +1019,18 @@ private final class CpuPowerProfileWidgetView: NSView {
         self.fillWidthConstraint = wc
 
         NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-            iconView.widthAnchor.constraint(equalToConstant: 11),
-            iconView.heightAnchor.constraint(equalToConstant: 11),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+            iconView.centerYAnchor.constraint(equalTo: topLabel.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 10),
+            iconView.heightAnchor.constraint(equalToConstant: 10),
 
             topLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            topLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 5),
-            topLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            topLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 4),
+            topLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
 
             bottomLabel.topAnchor.constraint(equalTo: topLabel.bottomAnchor, constant: 1),
-            bottomLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 5),
-            bottomLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            bottomLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+            bottomLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
             bottomLabel.bottomAnchor.constraint(equalTo: barBg.topAnchor, constant: -2),
 
             barBg.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -916,6 +1049,14 @@ private final class CpuPowerProfileWidgetView: NSView {
         addGestureRecognizer(click)
 
         renderMode()
+    }
+
+    private func renderBottomLine() {
+        let f = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
+        bottomLabel.attributedStringValue = NSAttributedString(
+            string: currentMode.turboLabel,
+            attributes: [.font: f, .foregroundColor: TBTheme.textSecondary]
+        )
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -943,15 +1084,15 @@ private final class CpuPowerProfileWidgetView: NSView {
         let f = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
         let fBold = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
         let top = NSMutableAttributedString(
-            string: "Mode: ",
-            attributes: [.font: f, .foregroundColor: TBTheme.textSecondary]
-        )
-        top.append(NSAttributedString(
             string: currentMode.shortTitle,
             attributes: [.font: fBold, .foregroundColor: currentMode.accent]
+        )
+        top.append(NSAttributedString(
+            string: " · \(currentMode.shortPower)",
+            attributes: [.font: f, .foregroundColor: TBTheme.textPrimary]
         ))
         topLabel.attributedStringValue = top
-        bottomLabel.stringValue = currentMode.bottomDetail
+        renderBottomLine()
         barFill.layer?.backgroundColor = currentMode.accent.cgColor
         updateBarWidth()
     }
@@ -1382,25 +1523,27 @@ private final class BatteryWidgetView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         TBTheme.styleSegment(self)
+        widthAnchor.constraint(equalToConstant: 32).isActive = true
 
         bodyView.wantsLayer = true
         bodyView.layer?.borderColor = TBTheme.textSecondary.cgColor
-        bodyView.layer?.borderWidth = 1.2
-        bodyView.layer?.cornerRadius = 2.5
+        bodyView.layer?.borderWidth = 1.0
+        bodyView.layer?.cornerRadius = 2.0
         bodyView.translatesAutoresizingMaskIntoConstraints = false
 
         fillView.wantsLayer = true
-        fillView.layer?.backgroundColor = TBTheme.ok.cgColor
-        fillView.layer?.cornerRadius = 1
+        fillView.layer?.backgroundColor = TBTheme.textPrimary.cgColor
+        fillView.layer?.cornerRadius = 0.8
         fillView.translatesAutoresizingMaskIntoConstraints = false
 
         tipView.wantsLayer = true
         tipView.layer?.backgroundColor = TBTheme.textSecondary.cgColor
-        tipView.layer?.cornerRadius = 1
+        tipView.layer?.cornerRadius = 0.8
         tipView.translatesAutoresizingMaskIntoConstraints = false
 
-        pctLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        pctLabel.font = .monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
         pctLabel.textColor = TBTheme.textPrimary
+        pctLabel.alignment = .center
         pctLabel.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(bodyView)
@@ -1408,28 +1551,29 @@ private final class BatteryWidgetView: NSView {
         addSubview(tipView)
         addSubview(pctLabel)
 
-        let wConstraint = fillView.widthAnchor.constraint(equalToConstant: 16)
+        let wConstraint = fillView.widthAnchor.constraint(equalToConstant: 13)
         self.fillWidthConstraint = wConstraint
 
         NSLayoutConstraint.activate([
-            bodyView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            bodyView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            bodyView.widthAnchor.constraint(equalToConstant: 20),
-            bodyView.heightAnchor.constraint(equalToConstant: 11),
+            bodyView.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            bodyView.centerXAnchor.constraint(equalTo: centerXAnchor, constant: -1),
+            bodyView.widthAnchor.constraint(equalToConstant: 16),
+            bodyView.heightAnchor.constraint(equalToConstant: 8.5),
 
-            fillView.leadingAnchor.constraint(equalTo: bodyView.leadingAnchor, constant: 2),
-            fillView.topAnchor.constraint(equalTo: bodyView.topAnchor, constant: 2),
-            fillView.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor, constant: -2),
+            fillView.leadingAnchor.constraint(equalTo: bodyView.leadingAnchor, constant: 1.5),
+            fillView.topAnchor.constraint(equalTo: bodyView.topAnchor, constant: 1.5),
+            fillView.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor, constant: -1.5),
             wConstraint,
 
             tipView.leadingAnchor.constraint(equalTo: bodyView.trailingAnchor, constant: 1),
-            tipView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            tipView.widthAnchor.constraint(equalToConstant: 2),
-            tipView.heightAnchor.constraint(equalToConstant: 5),
+            tipView.centerYAnchor.constraint(equalTo: bodyView.centerYAnchor),
+            tipView.widthAnchor.constraint(equalToConstant: 1.5),
+            tipView.heightAnchor.constraint(equalToConstant: 4),
 
-            pctLabel.leadingAnchor.constraint(equalTo: tipView.trailingAnchor, constant: 5),
-            pctLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            pctLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+            pctLabel.topAnchor.constraint(equalTo: bodyView.bottomAnchor, constant: 2),
+            pctLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+            pctLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
+            pctLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
         ])
     }
 
@@ -1443,21 +1587,19 @@ private final class BatteryWidgetView: NSView {
         let clamped = max(0, min(100, percent))
         if lastBatteryState.0 == clamped && lastBatteryState.1 == isCharging { return }
         lastBatteryState = (clamped, isCharging)
-        let color: NSColor
+        let fillColor: NSColor
         if isCharging {
-            color = TBTheme.warn
-        } else if clamped <= 20 {
-            color = TBTheme.crit
-        } else if clamped <= 45 {
-            color = TBTheme.warn
+            fillColor = TBTheme.textPrimary
+        } else if clamped <= 15 {
+            fillColor = TBTheme.textMuted
         } else {
-            color = TBTheme.ok
+            fillColor = TBTheme.textSecondary
         }
 
-        fillView.layer?.backgroundColor = color.cgColor
-        fillWidthConstraint?.constant = 16.0 * CGFloat(clamped) / 100.0
+        fillView.layer?.backgroundColor = fillColor.cgColor
+        fillWidthConstraint?.constant = 13.0 * CGFloat(clamped) / 100.0
         pctLabel.stringValue = isCharging ? "\(clamped)%⚡" : "\(clamped)%"
-        pctLabel.textColor = isCharging ? TBTheme.warn : TBTheme.textPrimary
+        pctLabel.textColor = isCharging ? TBTheme.textPrimary : TBTheme.textSecondary
     }
 }
 
@@ -1778,13 +1920,13 @@ private final class TouchScrubButtonView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         TBTheme.styleSegment(self)
-        widthAnchor.constraint(equalToConstant: 38).isActive = true
+        widthAnchor.constraint(equalToConstant: 26).isActive = true
         allowedTouchTypes = [.direct]
 
         iconView.imageScaling = .scaleProportionallyDown
         iconView.translatesAutoresizingMaskIntoConstraints = false
 
-        pctLabel.font = .monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold)
+        pctLabel.font = .monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
         pctLabel.alignment = .center
         pctLabel.textColor = TBTheme.textSecondary
         pctLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1799,8 +1941,8 @@ private final class TouchScrubButtonView: NSView {
             iconView.heightAnchor.constraint(equalToConstant: 13),
 
             pctLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 1),
-            pctLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-            pctLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            pctLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            pctLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
             pctLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
         ])
 
@@ -1895,14 +2037,145 @@ private final class TouchScrubButtonView: NSView {
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
         iconView.contentTintColor = tintForState(val, off)
         pctLabel.stringValue = text
-        pctLabel.textColor = off ? (offText == "MUTE" ? TBTheme.crit : TBTheme.textMuted) : TBTheme.textSecondary
+        pctLabel.textColor = (off && offText == "MUTE") ? TBTheme.crit : TBTheme.textPrimary
+    }
+}
+
+// MARK: - Combined Compact Battery + Clock Widget (Left: HH:mm:ss / dd.MM.yy, Right: % / Battery)
+
+private final class BatteryClockWidgetView: NSView {
+    private let timeLabel = NSTextField(labelWithString: "00:00:00")
+    private let dateLabel = NSTextField(labelWithString: "01.01.26")
+    private let pctLabel = NSTextField(labelWithString: "100%")
+    private let bodyView = NSView()
+    private let fillView = NSView()
+    private let tipView = NSView()
+    private var fillWidthConstraint: NSLayoutConstraint?
+
+    private let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+    private let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "dd.MM.yy"
+        return f
+    }()
+
+    private var lastSecond: Int = -1
+    private var lastBatState: (Int, Bool) = (-1, false)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        TBTheme.styleSegment(self)
+
+        timeLabel.font = .monospacedDigitSystemFont(ofSize: 10.0, weight: .semibold)
+        timeLabel.textColor = TBTheme.textPrimary
+        timeLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        dateLabel.font = .monospacedDigitSystemFont(ofSize: 8.5, weight: .medium)
+        dateLabel.textColor = TBTheme.textSecondary
+        dateLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        pctLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        pctLabel.textColor = TBTheme.textPrimary
+        pctLabel.alignment = .right
+        pctLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        bodyView.wantsLayer = true
+        bodyView.layer?.borderColor = TBTheme.textSecondary.cgColor
+        bodyView.layer?.borderWidth = 1.0
+        bodyView.layer?.cornerRadius = 2.0
+        bodyView.translatesAutoresizingMaskIntoConstraints = false
+
+        fillView.wantsLayer = true
+        fillView.layer?.backgroundColor = TBTheme.ok.cgColor
+        fillView.layer?.cornerRadius = 1.0
+        fillView.translatesAutoresizingMaskIntoConstraints = false
+
+        tipView.wantsLayer = true
+        tipView.layer?.backgroundColor = TBTheme.textSecondary.cgColor
+        tipView.layer?.cornerRadius = 0.8
+        tipView.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(timeLabel)
+        addSubview(dateLabel)
+        addSubview(pctLabel)
+        addSubview(bodyView)
+        bodyView.addSubview(fillView)
+        addSubview(tipView)
+
+        let wc = fillView.widthAnchor.constraint(equalToConstant: 18)
+        self.fillWidthConstraint = wc
+
+        NSLayoutConstraint.activate([
+            timeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            timeLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+
+            dateLabel.topAnchor.constraint(equalTo: timeLabel.bottomAnchor, constant: 1),
+            dateLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            dateLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+
+            pctLabel.centerYAnchor.constraint(equalTo: timeLabel.centerYAnchor),
+            pctLabel.leadingAnchor.constraint(equalTo: timeLabel.trailingAnchor, constant: 7),
+            pctLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            pctLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
+
+            bodyView.centerYAnchor.constraint(equalTo: dateLabel.centerYAnchor),
+            bodyView.trailingAnchor.constraint(equalTo: tipView.leadingAnchor, constant: -1),
+            bodyView.widthAnchor.constraint(equalToConstant: 22),
+            bodyView.heightAnchor.constraint(equalToConstant: 9),
+
+            fillView.leadingAnchor.constraint(equalTo: bodyView.leadingAnchor, constant: 1.5),
+            fillView.topAnchor.constraint(equalTo: bodyView.topAnchor, constant: 1.5),
+            fillView.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor, constant: -1.5),
+            wc,
+
+            tipView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            tipView.centerYAnchor.constraint(equalTo: bodyView.centerYAnchor),
+            tipView.widthAnchor.constraint(equalToConstant: 2),
+            tipView.heightAnchor.constraint(equalToConstant: 4)
+        ])
+
+        update(percent: 100, isCharging: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(percent: Int, isCharging: Bool) {
+        let now = Date()
+        let sec = Int(now.timeIntervalSince1970)
+        if sec != lastSecond {
+            lastSecond = sec
+            timeLabel.stringValue = timeFormatter.string(from: now)
+            dateLabel.stringValue = dateFormatter.string(from: now)
+        }
+
+        let clamped = max(0, min(100, percent))
+        if lastBatState.0 != clamped || lastBatState.1 != isCharging {
+            lastBatState = (clamped, isCharging)
+            let color: NSColor
+            if isCharging {
+                color = TBTheme.warn
+            } else if clamped <= 20 {
+                color = TBTheme.crit
+            } else if clamped <= 45 {
+                color = TBTheme.warn
+            } else {
+                color = TBTheme.ok
+            }
+            fillView.layer?.backgroundColor = color.cgColor
+            fillWidthConstraint?.constant = 19.0 * CGFloat(clamped) / 100.0
+            pctLabel.stringValue = isCharging ? "\(clamped)%⚡" : "\(clamped)%"
+            pctLabel.textColor = isCharging ? TBTheme.warn : TBTheme.textPrimary
+        }
     }
 }
 
 // MARK: - Clock Widget (Top: HH:mm:ss, Bottom: dd.MM.yy)
 
 private final class ClockWidgetView: NSView {
-    private let iconView = NSImageView()
     private let timeLabel = NSTextField(labelWithString: "00:00:00")
     private let dateLabel = NSTextField(labelWithString: "01.01.26")
     private let timeFormatter: DateFormatter = {
@@ -1920,36 +2193,26 @@ private final class ClockWidgetView: NSView {
         super.init(frame: frameRect)
         TBTheme.styleSegment(self)
 
-        iconView.image = NSImage(systemSymbolName: "clock.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
-        iconView.contentTintColor = TBTheme.textSecondary
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
         timeLabel.font = .monospacedDigitSystemFont(ofSize: 10.0, weight: .semibold)
+        timeLabel.alignment = .center
         timeLabel.textColor = TBTheme.textPrimary
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
 
         dateLabel.font = .monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
+        dateLabel.alignment = .center
         dateLabel.textColor = TBTheme.textSecondary
         dateLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        addSubview(iconView)
         addSubview(timeLabel)
         addSubview(dateLabel)
         NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 10),
-            iconView.heightAnchor.constraint(equalToConstant: 10),
-
             timeLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            timeLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 5),
-            timeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            timeLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            timeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
 
             dateLabel.topAnchor.constraint(equalTo: timeLabel.bottomAnchor, constant: 0),
-            dateLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 5),
-            dateLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            dateLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            dateLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
             dateLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
         ])
         update()
@@ -2066,7 +2329,7 @@ private final class InputSourceWidgetView: NSButton {
         font = .systemFont(ofSize: 15)
         target = self
         action = #selector(onTap)
-        widthAnchor.constraint(equalToConstant: 32).isActive = true
+        widthAnchor.constraint(equalToConstant: 24).isActive = true
         update()
     }
 
@@ -2075,7 +2338,7 @@ private final class InputSourceWidgetView: NSButton {
     func update() {
         guard let src = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else {
-            title = "🇺🇸"
+            if title != "🇺🇸" { title = "🇺🇸" }
             return
         }
         let id = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
@@ -2085,7 +2348,7 @@ private final class InputSourceWidgetView: NSButton {
         } else if id.lowercased().contains("abc") || id.lowercased().contains("us") || id.lowercased().contains("english") {
             nextTitle = "🇺🇸"
         } else {
-            nextTitle = String(id.split(separator: ".").last?.prefix(2) ?? "EN").uppercased()
+            nextTitle = String(id.split(separator: ".").last?.prefix(2) ?? "🇺🇸").uppercased()
         }
         if title != nextTitle {
             title = nextTitle
@@ -2216,29 +2479,20 @@ private final class HandyWidgetView: NSView {
     private var holdWorkItem: DispatchWorkItem?
 
     private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "handy")
+    private let titleLabel = NSTextField(labelWithString: "MIC")
     private let statusBar = NSView()
-    private let handyAppIcon: NSImage? = {
-        let appPath = "/Applications/Handy.app"
-        guard FileManager.default.fileExists(atPath: appPath) else { return nil }
-        let img = NSWorkspace.shared.icon(forFile: appPath)
-        img.size = NSSize(width: 20, height: 20)
-        return img
-    }()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         TBTheme.styleSegment(self)
         allowedTouchTypes = [.direct]
-        widthAnchor.constraint(equalToConstant: 74).isActive = true
+        widthAnchor.constraint(equalToConstant: 26).isActive = true
 
-        iconView.imageScaling = .scaleProportionallyUpOrDown
-        iconView.wantsLayer = true
-        iconView.layer?.cornerRadius = 4
-        iconView.layer?.masksToBounds = true
+        iconView.imageScaling = .scaleProportionallyDown
         iconView.translatesAutoresizingMaskIntoConstraints = false
 
-        titleLabel.alignment = .left
+        titleLabel.font = .monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
+        titleLabel.alignment = .center
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         statusBar.wantsLayer = true
@@ -2249,14 +2503,15 @@ private final class HandyWidgetView: NSView {
         addSubview(titleLabel)
         addSubview(statusBar)
         NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-            iconView.widthAnchor.constraint(equalToConstant: 20),
-            iconView.heightAnchor.constraint(equalToConstant: 20),
+            iconView.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 14),
+            iconView.heightAnchor.constraint(equalToConstant: 13),
 
-            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 4),
-            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
+            titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 1),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            titleLabel.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -1),
 
             statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -2275,28 +2530,14 @@ private final class HandyWidgetView: NSView {
     }
 
     private func renderState() {
-        let font = NSFont.systemFont(ofSize: 12.5, weight: .bold)
-        let color = isRecording ? TBTheme.crit : TBTheme.textPrimary
-        let text = isRecording ? "rec..." : "handy"
-        titleLabel.attributedStringValue = NSAttributedString(string: text, attributes: [
-            .font: font,
-            .foregroundColor: color,
-            .kern: -1.1
-        ])
-
-        if isRecording {
-            iconView.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "Recording")?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
-            iconView.contentTintColor = TBTheme.crit
-            layer?.backgroundColor = TBTheme.surfaceRaised.cgColor
-            statusBar.layer?.backgroundColor = TBTheme.crit.cgColor
-        } else {
-            iconView.image = handyAppIcon ?? NSImage(systemSymbolName: "hand.raised.fill", accessibilityDescription: "handy")?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
-            iconView.contentTintColor = handyAppIcon == nil ? NSColor(srgbRed: 0xF4/255.0, green: 0x72/255.0, blue: 0xB6/255.0, alpha: 1) : nil
-            layer?.backgroundColor = TBTheme.surface.cgColor
-            statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
-        }
+        let sym = isRecording ? "mic.fill" : "mic"
+        iconView.image = NSImage(systemSymbolName: sym, accessibilityDescription: "Voice")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+        iconView.contentTintColor = isRecording ? TBTheme.crit : TBTheme.textPrimary
+        titleLabel.stringValue = isRecording ? "REC" : "MIC"
+        titleLabel.textColor = isRecording ? TBTheme.crit : TBTheme.textSecondary
+        layer?.backgroundColor = (isRecording ? TBTheme.surfaceRaised : TBTheme.surface).cgColor
+        statusBar.layer?.backgroundColor = (isRecording ? TBTheme.crit : TBTheme.hairline).cgColor
     }
 
     override func touchesBegan(with event: NSEvent) {
@@ -2351,6 +2592,9 @@ private final class HandyWidgetView: NSView {
                 text: "NO HANDY",
                 accent: TBTheme.crit
             )
+            if let url = URL(string: "https://github.com/cjpais/Handy/releases/latest") {
+                NSWorkspace.shared.open(url)
+            }
             return
         }
 
@@ -2398,49 +2642,82 @@ private final class HandyWidgetView: NSView {
     }
 }
 
-private final class CaffeineWidgetView: NSButton {
+private final class CaffeineWidgetView: NSView {
     private var assertionID: IOPMAssertionID = 0
     private var active = false
-    private var steamTimer: Timer?
-    private var steamPhase: CGFloat = 0
+
+    private let iconView = NSImageView()
+    private let stateLabel = NSTextField(labelWithString: "OFF")
     private let statusBar = NSView()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        isBordered = false
         TBTheme.styleSegment(self)
-        title = ""
-        imagePosition = .imageOnly
-        target = self
-        action = #selector(onTap)
-        widthAnchor.constraint(equalToConstant: 30).isActive = true
+        allowedTouchTypes = [.direct]
+        widthAnchor.constraint(equalToConstant: 26).isActive = true
+
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        stateLabel.font = .monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
+        stateLabel.alignment = .center
+        stateLabel.translatesAutoresizingMaskIntoConstraints = false
 
         statusBar.wantsLayer = true
         statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
         statusBar.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(stateLabel)
         addSubview(statusBar)
+
         NSLayoutConstraint.activate([
+            iconView.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 14),
+            iconView.heightAnchor.constraint(equalToConstant: 13),
+
+            stateLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 1),
+            stateLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stateLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stateLabel.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -1),
+
             statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
             statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
             statusBar.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight)
         ])
 
-        renderIdleCup()
+        let click = NSClickGestureRecognizer(target: self, action: #selector(onTap))
+        click.allowedTouchTypes = [.direct]
+        addGestureRecognizer(click)
+
+        renderState()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    private func renderState() {
+        let sym = active ? "cup.and.saucer.fill" : "cup.and.saucer"
+        iconView.image = NSImage(systemSymbolName: sym, accessibilityDescription: "Caffeine")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+        iconView.contentTintColor = active ? TBTheme.warn : TBTheme.textPrimary
+        stateLabel.stringValue = active ? "ON" : "OFF"
+        stateLabel.textColor = active ? TBTheme.warn : TBTheme.textPrimary
+        layer?.backgroundColor = (active ? TBTheme.surfaceRaised : TBTheme.surface).cgColor
+        statusBar.layer?.backgroundColor = (active ? TBTheme.warn : TBTheme.hairline).cgColor
+    }
 
     @objc private func onTap() {
         if active {
             IOPMAssertionRelease(assertionID)
             assertionID = 0
             active = false
-            steamTimer?.invalidate()
-            steamTimer = nil
-            layer?.backgroundColor = TBTheme.surface.cgColor
-            statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
-            renderIdleCup()
         } else {
             let res = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypeNoDisplaySleep as CFString,
@@ -2450,110 +2727,15 @@ private final class CaffeineWidgetView: NSButton {
             )
             if res == kIOReturnSuccess {
                 active = true
-                layer?.backgroundColor = TBTheme.surfaceRaised.cgColor
-                statusBar.layer?.backgroundColor = TBTheme.warn.cgColor
-                startSteamAnimation()
             }
         }
+        renderState()
         ScreenHUDController.shared.show(
             symbol: active ? "cup.and.saucer.fill" : "cup.and.saucer",
             value: active ? 1.0 : 0.0,
             text: active ? "AWAKE" : "SLEEP",
-            accent: active ? TBTheme.warn : TBTheme.textSecondary
+            accent: active ? TBTheme.warn : TBTheme.textPrimary
         )
-    }
-
-    private func renderIdleCup() {
-        let size = NSSize(width: 22, height: 22)
-        let img = NSImage(size: size, flipped: false) { rect in
-            if let cup = NSImage(systemSymbolName: "cup.and.saucer", accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)) {
-                let tinted = NSImage(size: cup.size, flipped: false) { r in
-                    cup.draw(in: r)
-                    TBTheme.textSecondary.set()
-                    r.fill(using: .sourceAtop)
-                    return true
-                }
-                tinted.draw(in: NSRect(
-                    x: (rect.width - cup.size.width) / 2,
-                    y: (rect.height - cup.size.height) / 2 + 1,
-                    width: cup.size.width,
-                    height: cup.size.height
-                ))
-            }
-            if let zzz = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 6.5, weight: .semibold)) {
-                let tinted = NSImage(size: zzz.size, flipped: false) { r in
-                    zzz.draw(in: r)
-                    TBTheme.textMuted.set()
-                    r.fill(using: .sourceAtop)
-                    return true
-                }
-                tinted.draw(in: NSRect(x: rect.maxX - zzz.size.width - 1, y: rect.maxY - zzz.size.height - 1, width: zzz.size.width, height: zzz.size.height))
-            }
-            return true
-        }
-        img.isTemplate = false
-        image = img
-    }
-
-    private func startSteamAnimation() {
-        steamTimer?.invalidate()
-        renderSteamingCup()
-        steamTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
-            guard let self = self, self.active else { return }
-            self.steamPhase += 0.35
-            if self.steamPhase > .pi * 2 { self.steamPhase -= .pi * 2 }
-            self.renderSteamingCup()
-        }
-    }
-
-    private func renderSteamingCup() {
-        let size = NSSize(width: 22, height: 24)
-        let phase = steamPhase
-        let img = NSImage(size: size, flipped: false) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-
-            // Draw cup at bottom
-            if let cup = NSImage(systemSymbolName: "cup.and.saucer.fill", accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)) {
-                let tinted = NSImage(size: cup.size, flipped: false) { r in
-                    cup.draw(in: r)
-                    TBTheme.warn.set()
-                    r.fill(using: .sourceAtop)
-                    return true
-                }
-                let cw = cup.size.width
-                let ch = cup.size.height
-                tinted.draw(in: NSRect(x: (rect.width - cw) / 2, y: 1, width: cw, height: ch))
-            }
-
-            // Draw 3 rising animated steam wisps above the cup
-            ctx.setLineWidth(1.1)
-            ctx.setLineCap(.round)
-            let offsets: [CGFloat] = [-3.5, 0, 3.5]
-            for (i, ox) in offsets.enumerated() {
-                let p = phase + CGFloat(i) * 1.4
-                let rise = (sin(p) + 1.0) * 0.5
-                let baseY: CGFloat = 14.5 + rise * 1.5
-                let topY: CGFloat = baseY + 6.5
-                let x = rect.midX + ox - 1.0
-                let sway = cos(p) * 1.4
-
-                ctx.setStrokeColor(TBTheme.warn.withAlphaComponent(0.45 + 0.45 * (1.0 - rise)).cgColor)
-                ctx.beginPath()
-                ctx.move(to: CGPoint(x: x, y: baseY))
-                ctx.addCurve(
-                    to: CGPoint(x: x + sway * 0.4, y: topY),
-                    control1: CGPoint(x: x - sway, y: baseY + 2.2),
-                    control2: CGPoint(x: x + sway, y: baseY + 4.4)
-                )
-                ctx.strokePath()
-            }
-            return true
-        }
-        img.isTemplate = false
-        image = img
     }
 }
 

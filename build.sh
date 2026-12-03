@@ -39,6 +39,10 @@ cp "Info.plist" "$CONTENTS_DIR/Info.plist"
 if [ -f "AppIcon.icns" ]; then
     cp "AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi
+if [ -d "PowerMode" ]; then
+    cp -R "PowerMode" "$RESOURCES_DIR/PowerMode"
+    chmod +x "$RESOURCES_DIR/PowerMode/apply_mode.sh" "$RESOURCES_DIR/PowerMode/mmioshift" "$RESOURCES_DIR/PowerMode/voltageshift" 2>/dev/null || true
+fi
 
 echo "==> Cleaning AppleDouble files & signing app bundle (ad-hoc)..."
 dot_clean -m "$APP_DIR" || true
