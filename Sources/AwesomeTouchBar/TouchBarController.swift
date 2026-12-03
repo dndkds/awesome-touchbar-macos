@@ -2583,9 +2583,19 @@ private final class HandyWidgetView: NSView {
         renderState()
     }
 
+    private static func resolveHandyAppPath() -> String? {
+        let candidates: [String?] = [
+            "/Applications/Handy.app",
+            Bundle.main.resourcePath.map { "\($0)/Handy.app" }
+        ]
+        for case let path? in candidates where FileManager.default.fileExists(atPath: path) {
+            return path
+        }
+        return nil
+    }
+
     private func toggleHandyRecording() {
-        let appPath = "/Applications/Handy.app"
-        guard FileManager.default.fileExists(atPath: appPath) else {
+        guard let appPath = Self.resolveHandyAppPath() else {
             ScreenHUDController.shared.show(
                 symbol: "mic.slash",
                 value: 0,

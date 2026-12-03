@@ -49,31 +49,6 @@ launchctl bootout "gui/$UID_NUM/com.arthur.AwesomeTouchBar" 2>/dev/null || true
 launchctl bootstrap "gui/$UID_NUM" "$PLIST_DEST"
 launchctl kickstart -k "gui/$UID_NUM/com.arthur.AwesomeTouchBar"
 
-if [ ! -d "/Applications/Handy.app" ]; then
-    echo ""
-    echo "==> Handy.app (voice input) is not installed in /Applications."
-    read -r -p "Install Handy v0.10.2 for Touch Bar voice input? [Y/n] " ans
-    if [[ "${ans:-Y}" =~ ^[Yy]$ ]]; then
-        ARCH="$(uname -m)"
-        if [ "$ARCH" = "arm64" ]; then
-            HANDY_URL="https://github.com/cjpais/Handy/releases/download/v0.10.2/Handy_0.10.2_aarch64.dmg"
-        else
-            HANDY_URL="https://github.com/cjpais/Handy/releases/download/v0.10.2/Handy_0.10.2_x64.dmg"
-        fi
-        TMP_DMG="/tmp/Handy_install.dmg"
-        TMP_MNT="/tmp/handy_mnt"
-        echo "==> Downloading Handy ($ARCH)..."
-        curl -fL "$HANDY_URL" -o "$TMP_DMG"
-        mkdir -p "$TMP_MNT"
-        hdiutil attach "$TMP_DMG" -mountpoint "$TMP_MNT" -nobrowse -quiet
-        cp -R "$TMP_MNT/Handy.app" /Applications/
-        hdiutil detach "$TMP_MNT" -quiet || true
-        rm -rf "$TMP_DMG" "$TMP_MNT"
-        xattr -dr com.apple.quarantine /Applications/Handy.app 2>/dev/null || true
-        echo "==> Handy.app installed to /Applications/Handy.app"
-    fi
-fi
-
 echo ""
 echo "==> Optional: allow passwordless PowerMode switching (sudoers)"
 read -r -p "Configure passwordless sudo for PowerMode? [y/N] " pm_ans

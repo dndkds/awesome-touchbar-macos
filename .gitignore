@@ -2,7 +2,7 @@
 ._*
 .build_clt/
 .build/
-*.app/
+/AwesomeTouchBar.app/
 *.zip
 .agents/
 MMIOShift/
