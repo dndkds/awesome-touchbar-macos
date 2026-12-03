@@ -142,6 +142,7 @@ final class AwesomeTouchBarView: NSView {
     // Normal mode: Extra Modules
     private let inputWidget = InputSourceWidgetView()
     private let caffeineWidget = CaffeineWidgetView()
+    private let handyWidget = HandyWidgetView()
 
     // Normal mode: Telemetry
     private let cpuModeWidget = CpuPowerProfileWidgetView()
@@ -345,7 +346,7 @@ final class AwesomeTouchBarView: NSView {
         leftSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         normalStack.addArrangedSubview(leftSpacer)
 
-        for v in [cpuModeWidget, storageRamWidget, cpuFanWidget, batWidget, inputWidget, caffeineWidget, volBtn, brightBtn, kbdBtn, powerBtn, clockWidget] {
+        for v in [handyWidget, cpuModeWidget, storageRamWidget, cpuFanWidget, batWidget, inputWidget, caffeineWidget, volBtn, brightBtn, kbdBtn, powerBtn, clockWidget] {
             v.setContentHuggingPriority(.required, for: .horizontal)
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
             normalStack.addArrangedSubview(v)
@@ -2205,6 +2206,197 @@ private final class PomodoroWidgetView: NSButton {
 }
 
 // MARK: - Caffeine Widget (Prevent Sleep)
+
+// MARK: - Handy Speech-to-Text Widget (Tap: Toggle, Hold: Push-to-Talk via SIGUSR2)
+
+private final class HandyWidgetView: NSView {
+    private var isRecording = false
+    private var isHoldingToTalk = false
+    private var activeTouchID: AnyObject?
+    private var holdWorkItem: DispatchWorkItem?
+
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "handy")
+    private let statusBar = NSView()
+    private let handyAppIcon: NSImage? = {
+        let appPath = "/Applications/Handy.app"
+        guard FileManager.default.fileExists(atPath: appPath) else { return nil }
+        let img = NSWorkspace.shared.icon(forFile: appPath)
+        img.size = NSSize(width: 20, height: 20)
+        return img
+    }()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        TBTheme.styleSegment(self)
+        allowedTouchTypes = [.direct]
+        widthAnchor.constraint(equalToConstant: 74).isActive = true
+
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.wantsLayer = true
+        iconView.layer?.cornerRadius = 4
+        iconView.layer?.masksToBounds = true
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.alignment = .left
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        statusBar.wantsLayer = true
+        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(titleLabel)
+        addSubview(statusBar)
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
+            iconView.widthAnchor.constraint(equalToConstant: 20),
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 4),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
+
+            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            statusBar.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight)
+        ])
+
+        renderState()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    private func renderState() {
+        let font = NSFont.systemFont(ofSize: 12.5, weight: .bold)
+        let color = isRecording ? TBTheme.crit : TBTheme.textPrimary
+        let text = isRecording ? "rec..." : "handy"
+        titleLabel.attributedStringValue = NSAttributedString(string: text, attributes: [
+            .font: font,
+            .foregroundColor: color,
+            .kern: -1.1
+        ])
+
+        if isRecording {
+            iconView.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "Recording")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+            iconView.contentTintColor = TBTheme.crit
+            layer?.backgroundColor = TBTheme.surfaceRaised.cgColor
+            statusBar.layer?.backgroundColor = TBTheme.crit.cgColor
+        } else {
+            iconView.image = handyAppIcon ?? NSImage(systemSymbolName: "hand.raised.fill", accessibilityDescription: "handy")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+            iconView.contentTintColor = handyAppIcon == nil ? NSColor(srgbRed: 0xF4/255.0, green: 0x72/255.0, blue: 0xB6/255.0, alpha: 1) : nil
+            layer?.backgroundColor = TBTheme.surface.cgColor
+            statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+        }
+    }
+
+    override func touchesBegan(with event: NSEvent) {
+        guard activeTouchID == nil,
+              let touch = event.touches(matching: .began, in: self).first else { return }
+        activeTouchID = touch.identity as AnyObject
+        isHoldingToTalk = false
+        layer?.backgroundColor = TBTheme.surfaceRaised.cgColor
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.activeTouchID != nil else { return }
+            self.isHoldingToTalk = true
+            if !self.isRecording {
+                self.toggleHandyRecording()
+            }
+        }
+        holdWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    override func touchesEnded(with event: NSEvent) {
+        guard let tid = activeTouchID,
+              event.touches(matching: .ended, in: self).contains(where: { ($0.identity as AnyObject).isEqual(tid) }) else { return }
+        activeTouchID = nil
+        holdWorkItem?.cancel()
+        holdWorkItem = nil
+
+        if isHoldingToTalk {
+            isHoldingToTalk = false
+            if isRecording {
+                toggleHandyRecording()
+            }
+        } else {
+            toggleHandyRecording()
+        }
+    }
+
+    override func touchesCancelled(with event: NSEvent) {
+        activeTouchID = nil
+        holdWorkItem?.cancel()
+        holdWorkItem = nil
+        isHoldingToTalk = false
+        renderState()
+    }
+
+    private func toggleHandyRecording() {
+        let appPath = "/Applications/Handy.app"
+        guard FileManager.default.fileExists(atPath: appPath) else {
+            ScreenHUDController.shared.show(
+                symbol: "mic.slash",
+                value: 0,
+                text: "NO HANDY",
+                accent: TBTheme.crit
+            )
+            return
+        }
+
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.pais.handy")
+            + NSWorkspace.shared.runningApplications.filter {
+                $0.localizedName?.lowercased() == "handy" || $0.bundleURL?.path == appPath
+            }
+
+        if let app = running.first {
+            kill(app.processIdentifier, SIGUSR2)
+            isRecording.toggle()
+            renderState()
+            ScreenHUDController.shared.show(
+                symbol: isRecording ? "mic.fill" : "checkmark.circle.fill",
+                value: isRecording ? 1.0 : 0.0,
+                text: isRecording ? "SPEAK" : "TYPING",
+                accent: isRecording ? TBTheme.crit : TBTheme.ok
+            )
+        } else {
+            let url = URL(fileURLWithPath: appPath)
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = false
+            NSWorkspace.shared.openApplication(at: url, configuration: cfg) { [weak self] app, _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    guard let self = self else { return }
+                    if let pid = app?.processIdentifier {
+                        kill(pid, SIGUSR2)
+                    } else {
+                        let p = Process()
+                        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                        p.arguments = ["-USR2", "-xi", "handy"]
+                        try? p.run()
+                    }
+                    self.isRecording = true
+                    self.renderState()
+                    ScreenHUDController.shared.show(
+                        symbol: "mic.fill",
+                        value: 1.0,
+                        text: "SPEAK",
+                        accent: TBTheme.crit
+                    )
+                }
+            }
+        }
+    }
+}
 
 private final class CaffeineWidgetView: NSButton {
     private var assertionID: IOPMAssertionID = 0
