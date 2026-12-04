@@ -143,9 +143,9 @@ final class AwesomeTouchBarView: NSView {
 
     // Normal mode: Extra Modules
     private let inputWidget = InputSourceWidgetView()
-    private let caffeineWidget = CaffeineWidgetView()
 
     // Normal mode: Telemetry
+    private let gpuScaleWidget = GpuScaleToggleWidgetView()
     private let cpuModeWidget = CpuPowerProfileWidgetView()
     private let storageRamWidget = StorageRamWidgetView()
     private let cpuFanWidget = CpuFanWidgetView()
@@ -347,7 +347,7 @@ final class AwesomeTouchBarView: NSView {
         leftSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         normalStack.addArrangedSubview(leftSpacer)
 
-        for v in [cpuModeWidget, storageRamWidget, cpuFanWidget, caffeineWidget, volBtn, brightBtn, kbdBtn, inputWidget, batteryWidget, clockWidget, powerBtn] {
+        for v in [gpuScaleWidget, cpuModeWidget, cpuFanWidget, storageRamWidget, volBtn, brightBtn, kbdBtn, inputWidget, batteryWidget, clockWidget, powerBtn] {
             v.setContentHuggingPriority(.required, for: .horizontal)
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
             normalStack.addArrangedSubview(v)
@@ -494,6 +494,7 @@ final class AwesomeTouchBarView: NSView {
         kbdBtn.update()
         clockWidget.update()
         inputWidget.update()
+        gpuScaleWidget.update()
     }
 
     private func toEnchantmentText(_ text: String) -> String {
@@ -770,71 +771,52 @@ private final class CpuFanWidgetView: NSView {
 
 private enum CPUPowerMode: String, CaseIterable {
     case eco = "eco"
-    case stock = "stock"
-    case balanced = "balanced"
     case max = "max"
-    case ultra = "ultra"
+
+    init?(migratingRaw raw: String) {
+        switch raw {
+        case "eco", "stock": self = .eco
+        case "max", "balanced", "ultra": self = .max
+        default: return nil
+        }
+    }
 
     var shortTitle: String {
         switch self {
         case .eco: return "Эко"
-        case .stock: return "Сток"
-        case .balanced: return "Баланс"
-        case .max: return "Максимум"
-        case .ultra: return "Ультра"
-        }
-    }
-
-    var menuTitle: String {
-        switch self {
-        case .eco: return "Эко (10W, без Turbo)"
-        case .stock: return "Сток (15W, без Turbo)"
-        case .balanced: return "Баланс (25W/35W)"
-        case .max: return "Максимум (35W/45W)"
-        case .ultra: return "Ультра (45W/60W)"
+        case .max: return "Макс"
         }
     }
 
     var shortPower: String {
         switch self {
-        case .eco: return "10W"
-        case .stock: return "15W"
-        case .balanced: return "25/35W"
+        case .eco: return "8/12W"
         case .max: return "35/45W"
-        case .ultra: return "45/60W"
         }
     }
 
     var turboLabel: String {
-        self == .eco || self == .stock ? "Turbo OFF" : "Turbo ON"
+        self == .eco ? "Turbo OFF" : "Turbo ON"
     }
 
     var symbol: String {
         switch self {
-        case .eco: return "battery.100"
-        case .stock: return "leaf.fill"
-        case .balanced: return "gauge.medium"
+        case .eco: return "leaf.fill"
         case .max: return "bolt.fill"
-        case .ultra: return "flame.fill"
         }
     }
 
     var accent: NSColor {
         switch self {
-        case .eco, .stock: return TBTheme.ok
-        case .balanced: return TBTheme.textPrimary
+        case .eco: return TBTheme.ok
         case .max: return TBTheme.warn
-        case .ultra: return TBTheme.crit
         }
     }
 
     var levelPercent: Double {
         switch self {
-        case .eco: return 20
-        case .stock: return 40
-        case .balanced: return 60
-        case .max: return 80
-        case .ultra: return 100
+        case .eco: return 35
+        case .max: return 100
         }
     }
 }
@@ -952,14 +934,14 @@ private final class HorizontalBatteryWidgetView: NSView {
         batCharging = isCharging
         percentLabel.stringValue = "\(clamped)%"
         let litColor = chargeColor.withAlphaComponent(isCharging ? 0.30 : 0.22)
-        batBody.layer?.borderColor = chargeColor.withAlphaComponent(0.65).cgColor
-        batTip.layer?.backgroundColor = chargeColor.withAlphaComponent(0.65).cgColor
+        batBody.layer?.borderColor = TBTheme.textSecondary.withAlphaComponent(0.55).cgColor
+        batTip.layer?.backgroundColor = TBTheme.textSecondary.withAlphaComponent(0.55).cgColor
         let dimColor = NSColor(white: 1.0, alpha: 0.04)
         let litCount = clamped <= 0 ? 0 : min(5, max(1, (clamped + 19) / 20))
         for (idx, seg) in batSegments.enumerated() {
             seg.layer?.backgroundColor = (idx < litCount ? litColor : dimColor).cgColor
         }
-        statusBar.layer?.backgroundColor = chargeColor.withAlphaComponent(isCharging ? 0.6 : 0.3).cgColor
+        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
     }
 
     @objc private func onTap() {
@@ -971,6 +953,207 @@ private final class HorizontalBatteryWidgetView: NSView {
             text: text,
             accent: chargeColor
         )
+    }
+}
+
+private final class GpuScaleToggleWidgetView: NSView {
+    private static let savedWKey = "atb_gpu_scale_saved_w"
+    private static let savedHKey = "atb_gpu_scale_saved_h"
+
+    private let titleLabel = NSTextField(labelWithString: "2x")
+    private let subLabel = NSTextField(labelWithString: "GPU")
+    private let trackView = NSView()
+    private let knobView = NSView()
+    private let statusBar = NSView()
+    private var knobTopConstraint: NSLayoutConstraint?
+
+    private var isHiDPI: Bool = true
+    private var lastIsHiDPI: Bool?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        TBTheme.styleSegment(self)
+        allowedTouchTypes = [.direct]
+        widthAnchor.constraint(equalToConstant: 40).isActive = true
+
+        titleLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+        titleLabel.alignment = .center
+        titleLabel.textColor = TBTheme.textPrimary
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        subLabel.font = .systemFont(ofSize: 7.5, weight: .semibold)
+        subLabel.alignment = .center
+        subLabel.textColor = TBTheme.textMuted
+        subLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        trackView.wantsLayer = true
+        trackView.layer?.backgroundColor = NSColor(white: 0.08, alpha: 1).cgColor
+        trackView.layer?.borderColor = TBTheme.textSecondary.withAlphaComponent(0.45).cgColor
+        trackView.layer?.borderWidth = 1.0
+        trackView.layer?.cornerRadius = 6.0
+        trackView.translatesAutoresizingMaskIntoConstraints = false
+
+        knobView.wantsLayer = true
+        knobView.layer?.backgroundColor = TBTheme.textPrimary.cgColor
+        knobView.layer?.cornerRadius = 4.25
+        knobView.layer?.shadowColor = NSColor.black.cgColor
+        knobView.layer?.shadowOpacity = 0.45
+        knobView.layer?.shadowRadius = 1.5
+        knobView.layer?.shadowOffset = NSSize(width: 0, height: -0.5)
+        knobView.translatesAutoresizingMaskIntoConstraints = false
+
+        statusBar.wantsLayer = true
+        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+        statusBar.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(titleLabel)
+        addSubview(subLabel)
+        addSubview(trackView)
+        trackView.addSubview(knobView)
+        addSubview(statusBar)
+
+        let ktc = knobView.topAnchor.constraint(equalTo: trackView.topAnchor, constant: 1.75)
+        self.knobTopConstraint = ktc
+
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            titleLabel.widthAnchor.constraint(equalToConstant: 18),
+
+            subLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            subLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            subLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: -1),
+
+            trackView.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 3),
+            trackView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
+            trackView.widthAnchor.constraint(equalToConstant: 12),
+            trackView.heightAnchor.constraint(equalToConstant: 20),
+
+            knobView.centerXAnchor.constraint(equalTo: trackView.centerXAnchor),
+            knobView.widthAnchor.constraint(equalToConstant: 8.5),
+            knobView.heightAnchor.constraint(equalToConstant: 8.5),
+            ktc,
+
+            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
+            statusBar.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight)
+        ])
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(onTap))
+        click.allowedTouchTypes = [.direct]
+        addGestureRecognizer(click)
+
+        update()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    private func targetDisplayID() -> CGDirectDisplayID {
+        var count: UInt32 = 0
+        var displays = [CGDirectDisplayID](repeating: 0, count: 8)
+        if CGGetActiveDisplayList(8, &displays, &count) == .success {
+            for i in 0..<Int(count) where CGDisplayIsBuiltin(displays[i]) != 0 {
+                return displays[i]
+            }
+        }
+        return CGMainDisplayID()
+    }
+
+    func update() {
+        let did = targetDisplayID()
+        guard let cur = CGDisplayCopyDisplayMode(did) else { return }
+        let nextHiDPI = cur.pixelWidth > cur.width
+        if lastIsHiDPI == nextHiDPI { return }
+        lastIsHiDPI = nextHiDPI
+        isHiDPI = nextHiDPI
+        renderState(animated: false)
+    }
+
+    private func renderState(animated: Bool) {
+        let topOffset: CGFloat = isHiDPI ? 1.75 : 9.75
+        let applyVisuals = {
+            self.knobTopConstraint?.constant = topOffset
+            self.titleLabel.stringValue = self.isHiDPI ? "2x" : "1x"
+            self.titleLabel.textColor = self.isHiDPI ? TBTheme.textPrimary : TBTheme.ok
+            self.subLabel.textColor = self.isHiDPI ? TBTheme.textMuted : TBTheme.ok.withAlphaComponent(0.75)
+            self.trackView.layer?.backgroundColor = (self.isHiDPI ? NSColor(white: 0.08, alpha: 1) : TBTheme.ok.withAlphaComponent(0.22)).cgColor
+            self.trackView.layer?.borderColor = (self.isHiDPI ? TBTheme.textSecondary.withAlphaComponent(0.45) : TBTheme.ok.withAlphaComponent(0.65)).cgColor
+            self.knobView.layer?.backgroundColor = (self.isHiDPI ? TBTheme.textPrimary : TBTheme.ok).cgColor
+            self.statusBar.layer?.backgroundColor = (self.isHiDPI ? TBTheme.hairline : TBTheme.ok).cgColor
+            self.layoutSubtreeIfNeeded()
+        }
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                ctx.allowsImplicitAnimation = true
+                applyVisuals()
+            }
+        } else {
+            applyVisuals()
+        }
+    }
+
+    @objc private func onTap() {
+        let did = targetDisplayID()
+        guard let cur = CGDisplayCopyDisplayMode(did) else { return }
+        let opts = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
+        guard let modes = CGDisplayCopyAllDisplayModes(did, opts) as? [CGDisplayMode] else { return }
+        let usable = modes.filter { $0.isUsableForDesktopGUI() }
+
+        let currentlyHiDPI = cur.pixelWidth > cur.width
+        let chosen: CGDisplayMode?
+
+        if currentlyHiDPI {
+            UserDefaults.standard.set(cur.width, forKey: Self.savedWKey)
+            UserDefaults.standard.set(cur.height, forKey: Self.savedHKey)
+
+            let loDPI = usable.filter { $0.pixelWidth == $0.width }
+            if let exact = loDPI.first(where: { $0.width == cur.width && $0.height == cur.height }) {
+                chosen = exact
+            } else if let mode1440 = loDPI.first(where: { $0.width == 1440 && $0.height == 900 }) {
+                chosen = mode1440
+            } else {
+                chosen = loDPI.min(by: { abs($0.width - 1440) < abs($1.width - 1440) })
+            }
+        } else {
+            let savedW = UserDefaults.standard.integer(forKey: Self.savedWKey)
+            let savedH = UserDefaults.standard.integer(forKey: Self.savedHKey)
+            let hiDPI = usable.filter { $0.pixelWidth > $0.width }
+            if savedW > 0, savedH > 0,
+               let restored = hiDPI.first(where: { $0.width == savedW && $0.height == savedH }) {
+                chosen = restored
+            } else if let exact = hiDPI.first(where: { $0.width == cur.width && $0.height == cur.height }) {
+                chosen = exact
+            } else if let mode1440 = hiDPI.first(where: { $0.width == 1440 && $0.height == 900 }) {
+                chosen = mode1440
+            } else {
+                chosen = hiDPI.min(by: { abs($0.width - 1440) < abs($1.width - 1440) })
+            }
+        }
+
+        guard let targetMode = chosen else { return }
+        var cfg: CGDisplayConfigRef?
+        if CGBeginDisplayConfiguration(&cfg) == .success, let c = cfg {
+            CGConfigureDisplayWithDisplayMode(c, did, targetMode, nil)
+            if CGCompleteDisplayConfiguration(c, .permanently) == .success {
+                let nextHiDPI = targetMode.pixelWidth > targetMode.width
+                isHiDPI = nextHiDPI
+                lastIsHiDPI = nextHiDPI
+                renderState(animated: true)
+                ScreenHUDController.shared.show(
+                    symbol: nextHiDPI ? "sparkles" : "bolt.fill",
+                    value: nextHiDPI ? 1.0 : 0.5,
+                    text: nextHiDPI ? "2x RETINA" : "1x FAST",
+                    accent: nextHiDPI ? TBTheme.textPrimary : TBTheme.ok
+                )
+            }
+        }
     }
 }
 
@@ -998,7 +1181,7 @@ private final class CpuPowerProfileWidgetView: NSView {
 
     private var currentMode: CPUPowerMode = {
         if let raw = UserDefaults.standard.string(forKey: modeDefaultsKey),
-           let m = CPUPowerMode(rawValue: raw) {
+           let m = CPUPowerMode(migratingRaw: raw) {
             return m
         }
         return .max
@@ -1116,18 +1299,8 @@ private final class CpuPowerProfileWidgetView: NSView {
     }
 
     @objc private func onTap() {
-        let items: [GraphiteMenuItem] = CPUPowerMode.allCases.map { mode in
-            GraphiteMenuItem(
-                title: mode.menuTitle,
-                symbol: mode.symbol,
-                accent: mode == currentMode ? mode.accent : nil,
-                isActive: mode == currentMode
-            ) { [weak self] in
-                self?.applyMode(mode)
-            }
-        }
-        let initialIdx = CPUPowerMode.allCases.firstIndex(of: currentMode) ?? 0
-        GraphitePopupMenu.shared.show(items: items, width: 280, initialIndex: initialIdx)
+        let next: CPUPowerMode = currentMode == .eco ? .max : .eco
+        applyMode(next)
     }
 
     private var isApplyingMode = false
@@ -1135,6 +1308,23 @@ private final class CpuPowerProfileWidgetView: NSView {
     private func applyMode(_ mode: CPUPowerMode) {
         guard !isApplyingMode else { return }
         isApplyingMode = true
+
+        // Instant visual feedback while apply_mode.sh runs in background
+        layer?.backgroundColor = TBTheme.surfaceRaised.cgColor
+        iconView.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
+        iconView.contentTintColor = mode.accent
+        bottomLabel.attributedStringValue = NSAttributedString(
+            string: "→ \(mode.shortTitle)...",
+            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .semibold), .foregroundColor: mode.accent]
+        )
+        barFill.layer?.backgroundColor = mode.accent.cgColor
+        ScreenHUDController.shared.show(
+            symbol: "arrow.triangle.2.circlepath",
+            value: Float(mode.levelPercent / 100.0),
+            text: "→ \(mode.shortTitle.uppercased())...",
+            accent: mode.accent
+        )
 
         DispatchQueue.global(qos: .userInitiated).async {
             let task = Process()
@@ -1159,11 +1349,19 @@ private final class CpuPowerProfileWidgetView: NSView {
             let succeeded = applied
             DispatchQueue.main.async {
                 self.isApplyingMode = false
+                self.layer?.backgroundColor = TBTheme.surface.cgColor
                 if succeeded {
                     self.currentMode = mode
                     UserDefaults.standard.set(mode.rawValue, forKey: Self.modeDefaultsKey)
                     self.renderMode()
+                    ScreenHUDController.shared.show(
+                        symbol: mode.symbol,
+                        value: Float(mode.levelPercent / 100.0),
+                        text: "\(mode.shortTitle.uppercased()) · \(mode.shortPower)",
+                        accent: mode.accent
+                    )
                 } else {
+                    self.renderMode()
                     ScreenHUDController.shared.show(symbol: "exclamationmark.triangle", value: 0,
                         text: "Режим не применён", accent: TBTheme.crit)
                 }
@@ -1958,7 +2156,7 @@ private final class TouchScrubButtonView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         TBTheme.styleSegment(self)
-        widthAnchor.constraint(equalToConstant: 26).isActive = true
+        widthAnchor.constraint(equalToConstant: 34).isActive = true
         allowedTouchTypes = [.direct]
 
         iconView.imageScaling = .scaleProportionallyDown
@@ -2360,6 +2558,8 @@ private final class MiniVisualizerView: NSView {
 // MARK: - Input Source Widget (RU/EN)
 
 private final class InputSourceWidgetView: NSButton {
+    private var notifObserver: NSObjectProtocol?
+
     override var intrinsicContentSize: NSSize {
         let textWidth = (title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 15)]).width
         return NSSize(width: ceil(textWidth) + 10, height: TBTheme.barHeight)
@@ -2373,6 +2573,20 @@ private final class InputSourceWidgetView: NSButton {
         target = self
         action = #selector(onTap)
         update()
+
+        notifObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.update()
+        }
+    }
+
+    deinit {
+        if let obs = notifObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -2527,103 +2741,6 @@ private final class PomodoroWidgetView: NSButton {
 }
 
 // MARK: - Caffeine Widget (Prevent Sleep)
-
-private final class CaffeineWidgetView: NSView {
-    private var assertionID: IOPMAssertionID = 0
-    private var active = false
-
-    private let iconView = NSImageView()
-    private let stateLabel = NSTextField(labelWithString: "OFF")
-    private let statusBar = NSView()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        TBTheme.styleSegment(self)
-        allowedTouchTypes = [.direct]
-        widthAnchor.constraint(equalToConstant: 26).isActive = true
-
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        stateLabel.font = .monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
-        stateLabel.alignment = .center
-        stateLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        statusBar.wantsLayer = true
-        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
-        statusBar.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(iconView)
-        addSubview(stateLabel)
-        addSubview(statusBar)
-
-        NSLayoutConstraint.activate([
-            iconView.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 14),
-            iconView.heightAnchor.constraint(equalToConstant: 13),
-
-            stateLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 1),
-            stateLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stateLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stateLabel.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -1),
-
-            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight)
-        ])
-
-        let click = NSClickGestureRecognizer(target: self, action: #selector(onTap))
-        click.allowedTouchTypes = [.direct]
-        addGestureRecognizer(click)
-
-        renderState()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        return bounds.contains(local) ? self : nil
-    }
-
-    private func renderState() {
-        let sym = active ? "cup.and.saucer.fill" : "cup.and.saucer"
-        iconView.image = NSImage(systemSymbolName: sym, accessibilityDescription: "Caffeine")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-        iconView.contentTintColor = active ? TBTheme.warn : TBTheme.textPrimary
-        stateLabel.stringValue = active ? "ON" : "OFF"
-        stateLabel.textColor = active ? TBTheme.warn : TBTheme.textPrimary
-        layer?.backgroundColor = (active ? TBTheme.surfaceRaised : TBTheme.surface).cgColor
-        statusBar.layer?.backgroundColor = (active ? TBTheme.warn : TBTheme.hairline).cgColor
-    }
-
-    @objc private func onTap() {
-        if active {
-            IOPMAssertionRelease(assertionID)
-            assertionID = 0
-            active = false
-        } else {
-            let res = IOPMAssertionCreateWithName(
-                kIOPMAssertionTypeNoDisplaySleep as CFString,
-                IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "AwesomeTouchBar Caffeine" as CFString,
-                &assertionID
-            )
-            if res == kIOReturnSuccess {
-                active = true
-            }
-        }
-        renderState()
-        ScreenHUDController.shared.show(
-            symbol: active ? "cup.and.saucer.fill" : "cup.and.saucer",
-            value: active ? 1.0 : 0.0,
-            text: active ? "AWAKE" : "SLEEP",
-            accent: active ? TBTheme.warn : TBTheme.textPrimary
-        )
-    }
-}
 
 // MARK: - Wattage Widget (W)
 

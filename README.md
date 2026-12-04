@@ -2,7 +2,7 @@
 
 Кастомный компактный Touch Bar для Intel MacBook (macOS Ventura 13+).
 
-> **Статус:** `v0.5.1-pre-alpha` для macOS. Версии для Windows и Linux (CachyOS) в разработке.
+> **Статус:** `v0.6.6-alpha` для macOS. Версии для Windows и Linux (CachyOS) в разработке.
 
 ## Возможности
 - **PowerMode (встроен в приложение):** 5 профилей производительности (`Eco 10/15W`, `Stock 15/25W`, `Balanced 25/35W`, `Max 35/45W`, `Ultra 45/60W`) с управлением Turbo Boost и лимитами мощности через встроенные `MMIOShift` и `VoltageShift`.
@@ -14,7 +14,7 @@
 ## Установка на любой MacBook
 
 ### Вариант 1: из релизного архива
-1. Скачайте `AwesomeTouchBar-macOS-v0.5.1-pre-alpha.zip` со страницы Releases и распакуйте.
+1. Скачайте `AwesomeTouchBar-macOS-v0.6.6-alpha.zip` со страницы Releases и распакуйте.
 2. Запустите в терминале:
    ```bash
    chmod +x install.sh && ./install.sh
