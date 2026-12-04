@@ -50,10 +50,10 @@ case "$MODE" in
                 launchctl bootstrap "gui/$UID_NUM" "/System/Library/LaunchAgents/$agent.plist" >/dev/null 2>&1 || true
             done
         fi
-        "$VS" turbo 0 >/dev/null 2>&1 || true
+        "$VS" turbo 0
         "$VS" write 0x1FC 0x64005F >/dev/null 2>&1 || true
         "$VS" write 0x774 0xC8232704 >/dev/null 2>&1 || true
-        "$MMIO" setpl 10 15 >/dev/null 2>&1 || true
+        "$MMIO" setpl 10 15
         launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.thermald.plist >/dev/null 2>&1 || true
         ;;
     stock)
@@ -69,28 +69,28 @@ case "$MODE" in
                 launchctl bootstrap "gui/$UID_NUM" "/System/Library/LaunchAgents/$agent.plist" >/dev/null 2>&1 || true
             done
         fi
-        "$VS" turbo 1 >/dev/null 2>&1 || true
+        "$VS" turbo 0
         "$VS" write 0x1FC 0x64005F >/dev/null 2>&1 || true
         "$VS" write 0x774 0x90232704 >/dev/null 2>&1 || true
-        "$MMIO" setpl 15 25 >/dev/null 2>&1 || true
+        "$MMIO" setpl 15 25
         launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.thermald.plist >/dev/null 2>&1 || true
         ;;
     balanced)
         pmset -a lowpowermode 0 >/dev/null 2>&1 || true
         run_as_user defaults write NSGlobalDomain NSAppSleepDisabled -bool NO
-        "$VS" turbo 1 >/dev/null 2>&1 || true
+        "$VS" turbo 1
         "$VS" write 0x1FC 0x64005E >/dev/null 2>&1 || true
         "$VS" write 0x774 0x40272704 >/dev/null 2>&1 || true
-        "$MMIO" setpl 25 35 >/dev/null 2>&1 || true
+        "$MMIO" setpl 25 35
         launchctl bootout system /System/Library/LaunchDaemons/com.apple.thermald.plist >/dev/null 2>&1 || true
         ;;
     max)
         pmset -a lowpowermode 0 >/dev/null 2>&1 || true
         run_as_user defaults write NSGlobalDomain NSAppSleepDisabled -bool YES
-        "$VS" turbo 1 >/dev/null 2>&1 || true
+        "$VS" turbo 1
         "$VS" write 0x1FC 0x64005E >/dev/null 2>&1 || true
         "$VS" write 0x774 0x00272714 >/dev/null 2>&1 || true
-        "$MMIO" setpl 35 45 >/dev/null 2>&1 || true
+        "$MMIO" setpl 35 45
         launchctl bootout system /System/Library/LaunchDaemons/com.apple.thermald.plist >/dev/null 2>&1 || true
         ;;
     ultra)
@@ -129,10 +129,10 @@ case "$MODE" in
                 renice +20 -p "$pid" >/dev/null 2>&1 || true
             done
         done
-        "$VS" turbo 1 >/dev/null 2>&1 || true
+        "$VS" turbo 1
         "$VS" write 0x1FC 0x64005E >/dev/null 2>&1 || true
         "$VS" write 0x774 0x00272725 >/dev/null 2>&1 || true
-        "$MMIO" setpl 45 60 >/dev/null 2>&1 || true
+        "$MMIO" setpl 45 60
         launchctl bootout system /System/Library/LaunchDaemons/com.apple.thermald.plist >/dev/null 2>&1 || true
         ;;
     *)

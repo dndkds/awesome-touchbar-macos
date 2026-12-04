@@ -43,10 +43,6 @@ if [ -d "PowerMode" ]; then
     cp -R "PowerMode" "$RESOURCES_DIR/PowerMode"
     chmod +x "$RESOURCES_DIR/PowerMode/apply_mode.sh" "$RESOURCES_DIR/PowerMode/mmioshift" "$RESOURCES_DIR/PowerMode/voltageshift" 2>/dev/null || true
 fi
-if [ -d "Vendor/Handy.app" ]; then
-    cp -R "Vendor/Handy.app" "$RESOURCES_DIR/Handy.app"
-fi
-
 echo "==> Cleaning AppleDouble files & signing app bundle (ad-hoc)..."
 dot_clean -m "$APP_DIR" || true
 codesign --force --deep --sign - "$APP_DIR"

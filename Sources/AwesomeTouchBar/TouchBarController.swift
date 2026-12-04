@@ -144,13 +144,12 @@ final class AwesomeTouchBarView: NSView {
     // Normal mode: Extra Modules
     private let inputWidget = InputSourceWidgetView()
     private let caffeineWidget = CaffeineWidgetView()
-    private let handyWidget = HandyWidgetView()
 
     // Normal mode: Telemetry
     private let cpuModeWidget = CpuPowerProfileWidgetView()
     private let storageRamWidget = StorageRamWidgetView()
     private let cpuFanWidget = CpuFanWidgetView()
-    private let batteryWidget = VerticalBatteryWidgetView()
+    private let batteryWidget = HorizontalBatteryWidgetView()
     private let volBtn = TouchScrubButtonView()
     private let brightBtn = TouchScrubButtonView()
     private let kbdBtn = TouchScrubButtonView()
@@ -348,7 +347,7 @@ final class AwesomeTouchBarView: NSView {
         leftSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         normalStack.addArrangedSubview(leftSpacer)
 
-        for v in [cpuModeWidget, storageRamWidget, cpuFanWidget, caffeineWidget, volBtn, brightBtn, kbdBtn, handyWidget, batteryWidget, inputWidget, clockWidget, powerBtn] {
+        for v in [cpuModeWidget, storageRamWidget, cpuFanWidget, caffeineWidget, volBtn, brightBtn, kbdBtn, inputWidget, batteryWidget, clockWidget, powerBtn] {
             v.setContentHuggingPriority(.required, for: .horizontal)
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
             normalStack.addArrangedSubview(v)
@@ -789,7 +788,7 @@ private enum CPUPowerMode: String, CaseIterable {
     var menuTitle: String {
         switch self {
         case .eco: return "Эко (10W, без Turbo)"
-        case .stock: return "Сток (15W, тихий)"
+        case .stock: return "Сток (15W, без Turbo)"
         case .balanced: return "Баланс (25W/35W)"
         case .max: return "Максимум (35W/45W)"
         case .ultra: return "Ультра (45W/60W)"
@@ -807,7 +806,7 @@ private enum CPUPowerMode: String, CaseIterable {
     }
 
     var turboLabel: String {
-        self == .eco ? "Turbo OFF" : "Turbo ON"
+        self == .eco || self == .stock ? "Turbo OFF" : "Turbo ON"
     }
 
     var symbol: String {
@@ -840,7 +839,8 @@ private enum CPUPowerMode: String, CaseIterable {
     }
 }
 
-private final class VerticalBatteryWidgetView: NSView {
+private final class HorizontalBatteryWidgetView: NSView {
+    private let percentLabel = NSTextField(labelWithString: "100%")
     private let batBody = NSView()
     private let batStack = NSStackView()
     private var batSegments: [NSView] = []
@@ -851,11 +851,21 @@ private final class VerticalBatteryWidgetView: NSView {
     private var batPercent: Int = 100
     private var batCharging: Bool = false
 
+    private var chargeColor: NSColor {
+        batPercent <= 15 ? TBTheme.crit : (batPercent <= 30 ? TBTheme.warn : TBTheme.ok)
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         TBTheme.styleSegment(self)
         allowedTouchTypes = [.direct]
-        widthAnchor.constraint(equalToConstant: 18).isActive = true
+
+        percentLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        percentLabel.setContentHuggingPriority(.required, for: .horizontal)
+        percentLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        percentLabel.textColor = TBTheme.textPrimary
+        percentLabel.alignment = .center
+        percentLabel.translatesAutoresizingMaskIntoConstraints = false
 
         batTip.wantsLayer = true
         batTip.layer?.backgroundColor = TBTheme.textSecondary.cgColor
@@ -864,11 +874,11 @@ private final class VerticalBatteryWidgetView: NSView {
 
         batBody.wantsLayer = true
         batBody.layer?.borderColor = TBTheme.textSecondary.cgColor
-        batBody.layer?.borderWidth = 1.1
-        batBody.layer?.cornerRadius = 2.0
+        batBody.layer?.borderWidth = 1.3
+        batBody.layer?.cornerRadius = 2.2
         batBody.translatesAutoresizingMaskIntoConstraints = false
 
-        batStack.orientation = .vertical
+        batStack.orientation = .horizontal
         batStack.distribution = .fillEqually
         batStack.spacing = 1.0
         batStack.translatesAutoresizingMaskIntoConstraints = false
@@ -880,7 +890,7 @@ private final class VerticalBatteryWidgetView: NSView {
             seg.translatesAutoresizingMaskIntoConstraints = false
             return seg
         }
-        for seg in batSegments.reversed() {
+        for seg in batSegments {
             batStack.addArrangedSubview(seg)
         }
 
@@ -891,18 +901,23 @@ private final class VerticalBatteryWidgetView: NSView {
         addSubview(batTip)
         addSubview(batBody)
         batBody.addSubview(batStack)
+        batBody.addSubview(percentLabel)
         addSubview(statusBar)
 
         NSLayoutConstraint.activate([
-            batTip.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            batTip.centerXAnchor.constraint(equalTo: centerXAnchor),
-            batTip.widthAnchor.constraint(equalToConstant: 4),
-            batTip.heightAnchor.constraint(equalToConstant: 2),
+            batTip.leadingAnchor.constraint(equalTo: batBody.trailingAnchor, constant: 1),
+            batTip.centerYAnchor.constraint(equalTo: batBody.centerYAnchor),
+            batTip.widthAnchor.constraint(equalToConstant: 2),
+            batTip.heightAnchor.constraint(equalToConstant: 8),
 
-            batBody.topAnchor.constraint(equalTo: batTip.bottomAnchor, constant: 1),
-            batBody.centerXAnchor.constraint(equalTo: centerXAnchor),
-            batBody.widthAnchor.constraint(equalToConstant: 8.5),
-            batBody.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -3),
+            batBody.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -0.5),
+            batBody.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            trailingAnchor.constraint(equalTo: batTip.trailingAnchor, constant: 2),
+            batBody.heightAnchor.constraint(equalToConstant: 24),
+
+            percentLabel.leadingAnchor.constraint(equalTo: batBody.leadingAnchor, constant: 3),
+            percentLabel.trailingAnchor.constraint(equalTo: batBody.trailingAnchor, constant: -3),
+            percentLabel.centerYAnchor.constraint(equalTo: batBody.centerYAnchor),
 
             batStack.topAnchor.constraint(equalTo: batBody.topAnchor, constant: 1.5),
             batStack.leadingAnchor.constraint(equalTo: batBody.leadingAnchor, constant: 1.5),
@@ -935,13 +950,16 @@ private final class VerticalBatteryWidgetView: NSView {
         lastBatState = (clamped, isCharging)
         batPercent = clamped
         batCharging = isCharging
-        let litColor: NSColor = isCharging ? TBTheme.textPrimary : (clamped <= 15 ? TBTheme.textMuted : TBTheme.textSecondary)
-        let dimColor = NSColor(white: 1.0, alpha: 0.09)
+        percentLabel.stringValue = "\(clamped)%"
+        let litColor = chargeColor.withAlphaComponent(isCharging ? 0.30 : 0.22)
+        batBody.layer?.borderColor = chargeColor.withAlphaComponent(0.65).cgColor
+        batTip.layer?.backgroundColor = chargeColor.withAlphaComponent(0.65).cgColor
+        let dimColor = NSColor(white: 1.0, alpha: 0.04)
         let litCount = clamped <= 0 ? 0 : min(5, max(1, (clamped + 19) / 20))
         for (idx, seg) in batSegments.enumerated() {
             seg.layer?.backgroundColor = (idx < litCount ? litColor : dimColor).cgColor
         }
-        statusBar.layer?.backgroundColor = (isCharging ? TBTheme.textSecondary : TBTheme.hairline).cgColor
+        statusBar.layer?.backgroundColor = chargeColor.withAlphaComponent(isCharging ? 0.6 : 0.3).cgColor
     }
 
     @objc private func onTap() {
@@ -951,7 +969,7 @@ private final class VerticalBatteryWidgetView: NSView {
             symbol: sym,
             value: Float(batPercent) / 100.0,
             text: text,
-            accent: TBTheme.textPrimary
+            accent: chargeColor
         )
     }
 }
@@ -1112,23 +1130,43 @@ private final class CpuPowerProfileWidgetView: NSView {
         GraphitePopupMenu.shared.show(items: items, width: 280, initialIndex: initialIdx)
     }
 
+    private var isApplyingMode = false
+
     private func applyMode(_ mode: CPUPowerMode) {
-        currentMode = mode
-        UserDefaults.standard.set(mode.rawValue, forKey: Self.modeDefaultsKey)
-        renderMode()
+        guard !isApplyingMode else { return }
+        isApplyingMode = true
 
         DispatchQueue.global(qos: .userInitiated).async {
             let task = Process()
             task.launchPath = "/usr/bin/sudo"
             task.arguments = ["-n", Self.scriptPath, mode.rawValue]
-            try? task.run()
-            task.waitUntilExit()
-            if task.terminationStatus != 0 {
+            func run(_ process: Process) -> Bool {
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                    return process.terminationStatus == 0
+                } catch { return false }
+            }
+            var applied = run(task)
+            if !applied {
                 let osa = Process()
                 osa.launchPath = "/usr/bin/osascript"
-                osa.arguments = ["-e", "do shell script \"\(Self.scriptPath) \(mode.rawValue)\" with administrator privileges"]
-                try? osa.run()
-                osa.waitUntilExit()
+                let command = "'" + Self.scriptPath.replacingOccurrences(of: "'", with: "'\\''") + "' " + mode.rawValue
+                let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                osa.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
+                applied = run(osa)
+            }
+            let succeeded = applied
+            DispatchQueue.main.async {
+                self.isApplyingMode = false
+                if succeeded {
+                    self.currentMode = mode
+                    UserDefaults.standard.set(mode.rawValue, forKey: Self.modeDefaultsKey)
+                    self.renderMode()
+                } else {
+                    ScreenHUDController.shared.show(symbol: "exclamationmark.triangle", value: 0,
+                        text: "Режим не применён", accent: TBTheme.crit)
+                }
             }
         }
     }
@@ -2322,6 +2360,11 @@ private final class MiniVisualizerView: NSView {
 // MARK: - Input Source Widget (RU/EN)
 
 private final class InputSourceWidgetView: NSButton {
+    override var intrinsicContentSize: NSSize {
+        let textWidth = (title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 15)]).width
+        return NSSize(width: ceil(textWidth) + 10, height: TBTheme.barHeight)
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         isBordered = false
@@ -2329,16 +2372,29 @@ private final class InputSourceWidgetView: NSButton {
         font = .systemFont(ofSize: 15)
         target = self
         action = #selector(onTap)
-        widthAnchor.constraint(equalToConstant: 24).isActive = true
         update()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let frame = NSRect(x: 2, y: bounds.midY - 12.5, width: bounds.width - 4, height: 24)
+        let outline = NSBezierPath(roundedRect: frame.insetBy(dx: 0.65, dy: 0.65),
+                                   xRadius: 1.55, yRadius: 1.55)
+        outline.lineWidth = 1.3
+        TBTheme.textSecondary.withAlphaComponent(0.65).setStroke()
+        outline.stroke()
+    }
+
     func update() {
         guard let src = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
               let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else {
-            if title != "🇺🇸" { title = "🇺🇸" }
+            if title != "🇺🇸" {
+                title = "🇺🇸"
+                invalidateIntrinsicContentSize()
+                needsDisplay = true
+            }
             return
         }
         let id = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
@@ -2352,6 +2408,8 @@ private final class InputSourceWidgetView: NSButton {
         }
         if title != nextTitle {
             title = nextTitle
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
         }
     }
 
@@ -2469,188 +2527,6 @@ private final class PomodoroWidgetView: NSButton {
 }
 
 // MARK: - Caffeine Widget (Prevent Sleep)
-
-// MARK: - Handy Speech-to-Text Widget (Tap: Toggle, Hold: Push-to-Talk via SIGUSR2)
-
-private final class HandyWidgetView: NSView {
-    private var isRecording = false
-    private var isHoldingToTalk = false
-    private var activeTouchID: AnyObject?
-    private var holdWorkItem: DispatchWorkItem?
-
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "MIC")
-    private let statusBar = NSView()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        TBTheme.styleSegment(self)
-        allowedTouchTypes = [.direct]
-        widthAnchor.constraint(equalToConstant: 26).isActive = true
-
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.font = .monospacedDigitSystemFont(ofSize: 8.0, weight: .semibold)
-        titleLabel.alignment = .center
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        statusBar.wantsLayer = true
-        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
-        statusBar.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(iconView)
-        addSubview(titleLabel)
-        addSubview(statusBar)
-        NSLayoutConstraint.activate([
-            iconView.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 14),
-            iconView.heightAnchor.constraint(equalToConstant: 13),
-
-            titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 1),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            titleLabel.bottomAnchor.constraint(equalTo: statusBar.topAnchor, constant: -1),
-
-            statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            statusBar.bottomAnchor.constraint(equalTo: bottomAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight)
-        ])
-
-        renderState()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        return bounds.contains(local) ? self : nil
-    }
-
-    private func renderState() {
-        let sym = isRecording ? "mic.fill" : "mic"
-        iconView.image = NSImage(systemSymbolName: sym, accessibilityDescription: "Voice")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-        iconView.contentTintColor = isRecording ? TBTheme.crit : TBTheme.textPrimary
-        titleLabel.stringValue = isRecording ? "REC" : "MIC"
-        titleLabel.textColor = isRecording ? TBTheme.crit : TBTheme.textSecondary
-        layer?.backgroundColor = (isRecording ? TBTheme.surfaceRaised : TBTheme.surface).cgColor
-        statusBar.layer?.backgroundColor = (isRecording ? TBTheme.crit : TBTheme.hairline).cgColor
-    }
-
-    override func touchesBegan(with event: NSEvent) {
-        guard activeTouchID == nil,
-              let touch = event.touches(matching: .began, in: self).first else { return }
-        activeTouchID = touch.identity as AnyObject
-        isHoldingToTalk = false
-        layer?.backgroundColor = TBTheme.surfaceRaised.cgColor
-
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.activeTouchID != nil else { return }
-            self.isHoldingToTalk = true
-            if !self.isRecording {
-                self.toggleHandyRecording()
-            }
-        }
-        holdWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
-    }
-
-    override func touchesEnded(with event: NSEvent) {
-        guard let tid = activeTouchID,
-              event.touches(matching: .ended, in: self).contains(where: { ($0.identity as AnyObject).isEqual(tid) }) else { return }
-        activeTouchID = nil
-        holdWorkItem?.cancel()
-        holdWorkItem = nil
-
-        if isHoldingToTalk {
-            isHoldingToTalk = false
-            if isRecording {
-                toggleHandyRecording()
-            }
-        } else {
-            toggleHandyRecording()
-        }
-    }
-
-    override func touchesCancelled(with event: NSEvent) {
-        activeTouchID = nil
-        holdWorkItem?.cancel()
-        holdWorkItem = nil
-        isHoldingToTalk = false
-        renderState()
-    }
-
-    private static func resolveHandyAppPath() -> String? {
-        let candidates: [String?] = [
-            "/Applications/Handy.app",
-            Bundle.main.resourcePath.map { "\($0)/Handy.app" }
-        ]
-        for case let path? in candidates where FileManager.default.fileExists(atPath: path) {
-            return path
-        }
-        return nil
-    }
-
-    private func toggleHandyRecording() {
-        guard let appPath = Self.resolveHandyAppPath() else {
-            ScreenHUDController.shared.show(
-                symbol: "mic.slash",
-                value: 0,
-                text: "NO HANDY",
-                accent: TBTheme.crit
-            )
-            if let url = URL(string: "https://github.com/cjpais/Handy/releases/latest") {
-                NSWorkspace.shared.open(url)
-            }
-            return
-        }
-
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.pais.handy")
-            + NSWorkspace.shared.runningApplications.filter {
-                $0.localizedName?.lowercased() == "handy" || $0.bundleURL?.path == appPath
-            }
-
-        if let app = running.first {
-            kill(app.processIdentifier, SIGUSR2)
-            isRecording.toggle()
-            renderState()
-            ScreenHUDController.shared.show(
-                symbol: isRecording ? "mic.fill" : "checkmark.circle.fill",
-                value: isRecording ? 1.0 : 0.0,
-                text: isRecording ? "SPEAK" : "TYPING",
-                accent: isRecording ? TBTheme.crit : TBTheme.ok
-            )
-        } else {
-            let url = URL(fileURLWithPath: appPath)
-            let cfg = NSWorkspace.OpenConfiguration()
-            cfg.activates = false
-            NSWorkspace.shared.openApplication(at: url, configuration: cfg) { [weak self] app, _ in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    guard let self = self else { return }
-                    if let pid = app?.processIdentifier {
-                        kill(pid, SIGUSR2)
-                    } else {
-                        let p = Process()
-                        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-                        p.arguments = ["-USR2", "-xi", "handy"]
-                        try? p.run()
-                    }
-                    self.isRecording = true
-                    self.renderState()
-                    ScreenHUDController.shared.show(
-                        symbol: "mic.fill",
-                        value: 1.0,
-                        text: "SPEAK",
-                        accent: TBTheme.crit
-                    )
-                }
-            }
-        }
-    }
-}
 
 private final class CaffeineWidgetView: NSView {
     private var assertionID: IOPMAssertionID = 0
