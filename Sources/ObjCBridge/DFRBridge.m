@@ -46,66 +46,6 @@ void ATBDismissSystemModalTouchBar(NSTouchBar *touchBar) {
     }
 }
 
-// MARK: - MediaRemote
-
-static void *MRHandle(void) {
-    static void *handle = NULL;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
-    });
-    return handle;
-}
-
-void ATBRegisterForNowPlayingNotifications(void) {
-    void *h = MRHandle();
-    if (!h) return;
-    typedef void (*Fn)(dispatch_queue_t);
-    Fn fn = (Fn)dlsym(h, "MRMediaRemoteRegisterForNowPlayingNotifications");
-    if (fn) {
-        fn(dispatch_get_main_queue());
-    }
-}
-
-void ATBGetNowPlayingInfo(void (^completion)(NSDictionary * _Nullable info)) {
-    void *h = MRHandle();
-    if (!h) {
-        if (completion) completion(nil);
-        return;
-    }
-    typedef void (*Fn)(dispatch_queue_t, void (^)(CFDictionaryRef));
-    Fn fn = (Fn)dlsym(h, "MRMediaRemoteGetNowPlayingInfo");
-    if (fn) {
-        fn(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
-            if (completion) {
-                completion((__bridge NSDictionary *)info);
-            }
-        });
-    } else {
-        if (completion) completion(nil);
-    }
-}
-
-void ATBSendMediaCommand(ATBMediaCommand command) {
-    void *h = MRHandle();
-    if (!h) return;
-    typedef BOOL (*Fn)(uint32_t, CFDictionaryRef);
-    Fn fn = (Fn)dlsym(h, "MRMediaRemoteSendCommand");
-    if (fn) {
-        fn((uint32_t)command, NULL);
-    }
-}
-
-void ATBSetElapsedTime(double elapsedSeconds) {
-    void *h = MRHandle();
-    if (!h) return;
-    typedef void (*Fn)(double);
-    Fn fn = (Fn)dlsym(h, "MRMediaRemoteSetElapsedTime");
-    if (fn) {
-        fn(elapsedSeconds);
-    }
-}
-
 // MARK: - DisplayServices & CoreBrightness
 
 static void *DSHandle(void) {
@@ -280,20 +220,24 @@ static BOOL ATBReadSMCKey(const char *keyStr, double *outVal) {
     input.data8 = 9; // kSMCGetKeyInfo
     size_t outSize = sizeof(output);
 
-    if (IOConnectCallStructMethod(conn, 2, &input, sizeof(input), &output, &outSize) != kIOReturnSuccess) {
+    if (IOConnectCallStructMethod(conn, 2, &input, sizeof(input), &output, &outSize) != kIOReturnSuccess ||
+        outSize != sizeof(output) || output.result != 0) {
         return NO;
     }
 
     UInt32 dataSize = output.keyInfo.dataSize;
     UInt32 dataType = output.keyInfo.dataType;
-    if (dataSize == 0) return NO;
+    if (dataSize == 0 || dataSize > sizeof(output.bytes)) return NO;
 
     memset(&input, 0, sizeof(input));
     input.key = ATBFourCC(keyStr);
     input.keyInfo.dataSize = dataSize;
     input.data8 = 5; // kSMCReadKey
+    memset(&output, 0, sizeof(output));
+    outSize = sizeof(output);
 
-    if (IOConnectCallStructMethod(conn, 2, &input, sizeof(input), &output, &outSize) != kIOReturnSuccess) {
+    if (IOConnectCallStructMethod(conn, 2, &input, sizeof(input), &output, &outSize) != kIOReturnSuccess ||
+        outSize != sizeof(output) || output.result != 0) {
         return NO;
     }
 
@@ -312,6 +256,21 @@ static BOOL ATBReadSMCKey(const char *keyStr, double *outVal) {
         return YES;
     }
     return NO;
+}
+
+BOOL ATBReadThermalCPUTemp(double *temperature) {
+    // These keys were observed on the only model supported by the hardware
+    // backend. A missing key is an error, not permission to use a cooler one.
+    const char *keys[] = {"TCXC", "TC0E", "TC0F", "TC1C", "TC2C"};
+    if (!temperature) return NO;
+    double maximum = 0;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        double value = 0;
+        if (!ATBReadSMCKey(keys[i], &value) || !isfinite(value) || value <= 10 || value >= 120) return NO;
+        maximum = fmax(maximum, value);
+    }
+    *temperature = maximum;
+    return YES;
 }
 
 double ATBReadCPUTemp(void) {

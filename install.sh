@@ -18,6 +18,23 @@ if [ ! -d "$SCRIPT_DIR/AwesomeTouchBar.app" ]; then
     exit 1
 fi
 
+POWER_PAYLOAD="$SCRIPT_DIR/AwesomeTouchBar.app/Contents/Resources/PowerMode"
+LEGACY_RULE="/private/etc/sudoers.d/awesometouchbar-powermode"
+if [[ -f "$POWER_PAYLOAD/install_helper.sh" ]]; then
+    pm_default=N
+    if [[ -e "$LEGACY_RULE" ]]; then pm_default=Y; fi
+    read -r -p "Set up passwordless Power Mode switching? [default: $pm_default] " pm_ans
+    if [[ "${pm_ans:-$pm_default}" =~ ^[Yy]$ ]]; then
+        sudo /bin/bash "$POWER_PAYLOAD/install_helper.sh" install "$POWER_PAYLOAD"
+    elif [[ -e "$LEGACY_RULE" ]]; then
+        echo "==> Revoking existing Power Mode access..."
+        sudo /bin/bash "$POWER_PAYLOAD/install_helper.sh" revoke
+    fi
+elif [[ -e "$LEGACY_RULE" ]]; then
+    echo "Error: Power Mode installer is missing. Build or unpack the updated app before replacing it." >&2
+    exit 1
+fi
+
 echo "==> Copying AwesomeTouchBar.app to /Applications..."
 rsync -a --delete "$SCRIPT_DIR/AwesomeTouchBar.app/" "$APP_DEST/"
 xattr -dr com.apple.quarantine "$APP_DEST" 2>/dev/null || true
@@ -48,17 +65,6 @@ EOF
 launchctl bootout "gui/$UID_NUM/com.arthur.AwesomeTouchBar" 2>/dev/null || true
 launchctl bootstrap "gui/$UID_NUM" "$PLIST_DEST"
 launchctl kickstart -k "gui/$UID_NUM/com.arthur.AwesomeTouchBar"
-
-echo ""
-echo "==> Optional: allow passwordless PowerMode switching (sudoers)"
-read -r -p "Configure passwordless sudo for PowerMode? [y/N] " pm_ans
-if [[ "${pm_ans:-N}" =~ ^[Yy]$ ]]; then
-    SUDOERS_FILE="/etc/sudoers.d/awesometouchbar-powermode"
-    RULE="$USER ALL=(root) NOPASSWD: $APP_DEST/Contents/Resources/PowerMode/apply_mode.sh *"
-    echo "$RULE" | sudo tee "$SUDOERS_FILE" >/dev/null
-    sudo chmod 0440 "$SUDOERS_FILE"
-    echo "==> Passwordless PowerMode configured."
-fi
 
 echo ""
 echo "==> Done! AwesomeTouchBar is running."

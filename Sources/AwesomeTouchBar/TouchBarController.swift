@@ -64,7 +64,6 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
 private enum TouchBarMode {
     case normal
-    case expandedMedia
     case brightness
     case volume
 }
@@ -123,23 +122,11 @@ final class AwesomeTouchBarView: NSView {
     private var mode: TouchBarMode = .normal
 
     private var telemetry = SystemTelemetry()
-    private var mediaState = NowPlayingState()
 
     // Containers
     private let normalStack = NSStackView()
-    private let expandedMediaStack = NSStackView()
     private let brightnessStack = NSStackView()
     private let volumeStack = NSStackView()
-
-    // Normal mode: Media
-    private let mediaPill = NSView()
-    private let expandBtn = NSButton()
-    private let artworkView = NSImageView()
-    private let trackLabel = NSTextField(labelWithString: "Нет воспроизведения")
-    private let prevBtn = NSButton()
-    private let playPauseBtn = NSButton()
-    private let stopBtn = NSButton()
-    private let nextBtn = NSButton()
 
     // Normal mode: Extra Modules
     private let inputWidget = InputSourceWidgetView()
@@ -154,15 +141,6 @@ final class AwesomeTouchBarView: NSView {
     private let brightBtn = TouchScrubButtonView()
     private let kbdBtn = TouchScrubButtonView()
     private let clockWidget = ClockWidgetView()
-
-    // Expanded Media
-    private let expArtworkView = NSImageView()
-    private let expTrackLabel = NSTextField(labelWithString: "Нет воспроизведения")
-    private let expTimeLabel = NSTextField(labelWithString: "0:00 / 0:00")
-    private let expScrubber = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
-    private let expPlayPauseBtn = NSButton()
-    private let expVolLabel = NSTextField(labelWithString: "50%")
-    private let eqBars = EqualizerView()
 
     // Brightness
     private let autoBrightBtn = NSButton()
@@ -191,7 +169,7 @@ final class AwesomeTouchBarView: NSView {
     }
 
     private func setupUI() {
-        for stack in [normalStack, expandedMediaStack, brightnessStack, volumeStack] {
+        for stack in [normalStack, brightnessStack, volumeStack] {
             stack.orientation = .horizontal
             stack.alignment = .centerY
             stack.spacing = TBTheme.segmentGap
@@ -206,7 +184,6 @@ final class AwesomeTouchBarView: NSView {
         }
 
         setupNormalMode()
-        setupExpandedMediaMode()
         setupBrightnessMode()
         setupVolumeMode()
     }
@@ -373,8 +350,6 @@ final class AwesomeTouchBarView: NSView {
         return (container, stack)
     }
 
-    private func setupExpandedMediaMode() {}
-
     private func setupBrightnessMode() {
         let (leftCap, leftStack) = makeCapsule()
         let closeBtn = NSButton()
@@ -456,7 +431,6 @@ final class AwesomeTouchBarView: NSView {
     private func switchMode(_ next: TouchBarMode) {
         mode = next
         normalStack.isHidden = (next != .normal)
-        expandedMediaStack.isHidden = (next != .expandedMedia)
         brightnessStack.isHidden = (next != .brightness)
         volumeStack.isHidden = (next != .volume)
 
@@ -465,8 +439,6 @@ final class AwesomeTouchBarView: NSView {
             kbdSlider.floatValue = ATBGetKeyboardBrightness()
             let autoOn = ATBIsAutoBrightnessEnabled()
             autoBrightBtn.contentTintColor = autoOn ? .systemYellow : .white
-        } else if next == .expandedMedia {
-            updateVolumeLabel()
         } else if next == .volume {
             refreshVolumeModeUI()
         }
@@ -497,79 +469,7 @@ final class AwesomeTouchBarView: NSView {
         gpuScaleWidget.update()
     }
 
-    private func toEnchantmentText(_ text: String) -> String {
-        let glyphs = ["ᔑ","ʖ","ᓵ","↸","ᒷ","⎓","⊣","⍑","╎","⋮","ꖌ","ꖎ","ᒲ","リ","𝙹","!¡","ᑑ","∷","ᓭ","ℸ","̣","⚍","⍊","∴","̇/","||","⨅"]
-        var out = ""
-        for ch in text.unicodeScalars {
-            if ch == " " {
-                out.append(" ")
-            } else {
-                let idx = Int(ch.value) % glyphs.count
-                out.append(glyphs[idx])
-            }
-        }
-        return out
-    }
-
-    func updateMedia(_ m: NowPlayingState) {
-        self.mediaState = m
-        let isSystemMsg = (m.title == "Нет воспроизведения" || m.title == "Подключите диск" || m.title == "HomeMusic (Play)")
-        let display = isSystemMsg ? m.title : toEnchantmentText(m.title)
-        trackLabel.stringValue = display
-
-        if m.artist.isEmpty {
-            expTrackLabel.stringValue = m.title
-        } else {
-            let attr = NSMutableAttributedString(
-                string: m.title,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                    .foregroundColor: NSColor(srgbRed: 0xF2/255.0, green: 0xF2/255.0, blue: 0xF7/255.0, alpha: 1)
-                ]
-            )
-            attr.append(NSAttributedString(
-                string: "  \(m.artist)",
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 11, weight: .regular),
-                    .foregroundColor: NSColor(srgbRed: 0x8E/255.0, green: 0x8E/255.0, blue: 0x93/255.0, alpha: 1)
-                ]
-            ))
-            expTrackLabel.attributedStringValue = attr
-        }
-
-        let img = m.artwork ?? NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)
-        artworkView.image = img
-        expArtworkView.image = img
-
-        let sym = m.isPlaying ? "pause.fill" : "play.fill"
-        playPauseBtn.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
-        expPlayPauseBtn.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
-        eqBars.isAnimating = m.isPlaying
-
-        if m.duration > 0 {
-            expScrubber.maxValue = m.duration
-            expScrubber.doubleValue = m.elapsed
-            expTimeLabel.stringValue = "\(formatTime(m.elapsed)) / \(formatTime(m.duration))"
-        } else {
-            expScrubber.maxValue = 1
-            expScrubber.doubleValue = 0
-            expTimeLabel.stringValue = "0:00 / 0:00"
-        }
-    }
-
-    private func formatTime(_ sec: Double) -> String {
-        let s = max(0, Int(sec))
-        return String(format: "%d:%02d", s / 60, s % 60)
-    }
-
-    private func updateVolumeLabel() {
-        let pct = Int((SystemAudio.getVolume() * 100).rounded())
-        expVolLabel.stringValue = SystemAudio.isMuted() ? "MUTE" : "\(pct)%"
-    }
-
     // MARK: - Actions
-    @objc private func onExpandMedia() { switchMode(.expandedMedia) }
-    @objc private func onCollapseMedia() { switchMode(.normal) }
     @objc private func onOpenBrightness() { switchMode(.brightness) }
     @objc private func onCloseBrightness() { switchMode(.normal) }
     @objc private func onOpenVolume() { switchMode(.volume) }
@@ -605,21 +505,6 @@ final class AwesomeTouchBarView: NSView {
     }
 
 
-
-    @objc private func onVolDown() {
-        SystemAudio.setVolume(SystemAudio.getVolume() - 0.1)
-        updateVolumeLabel()
-    }
-
-    @objc private func onVolUp() {
-        SystemAudio.setVolume(SystemAudio.getVolume() + 0.1)
-        updateVolumeLabel()
-    }
-
-    @objc private func onMute() {
-        SystemAudio.toggleMute()
-        updateVolumeLabel()
-    }
 
     @objc private func onDisplayBrightnessChanged() {
         ATBSetDisplayBrightness(displaySlider.floatValue)
@@ -769,7 +654,7 @@ private final class CpuFanWidgetView: NSView {
 
 // MARK: - CPU Power Mode (MMIOShift)
 
-private enum CPUPowerMode: String, CaseIterable {
+enum CPUPowerMode: String, CaseIterable {
     case eco = "eco"
     case max = "max"
 
@@ -791,12 +676,12 @@ private enum CPUPowerMode: String, CaseIterable {
     var shortPower: String {
         switch self {
         case .eco: return "8/12W"
-        case .max: return "35/45W"
+        case .max: return "Авто"
         }
     }
 
     var turboLabel: String {
-        self == .eco ? "Turbo OFF" : "Turbo ON"
+        self == .eco ? "Turbo OFF" : "Термоконтроль"
     }
 
     var symbol: String {
@@ -855,34 +740,17 @@ private final class HorizontalBatteryWidgetView: NSView {
         batTip.translatesAutoresizingMaskIntoConstraints = false
 
         batBody.wantsLayer = true
-        batBody.layer?.borderColor = TBTheme.textSecondary.cgColor
+        batBody.layer?.borderColor = TBTheme.textSecondary.withAlphaComponent(0.55).cgColor
         batBody.layer?.borderWidth = 1.3
         batBody.layer?.cornerRadius = 2.2
         batBody.translatesAutoresizingMaskIntoConstraints = false
 
-        batStack.orientation = .horizontal
-        batStack.distribution = .fillEqually
-        batStack.spacing = 1.0
-        batStack.translatesAutoresizingMaskIntoConstraints = false
-        batSegments = (0..<5).map { _ in
-            let seg = NSView()
-            seg.wantsLayer = true
-            seg.layer?.backgroundColor = TBTheme.textSecondary.cgColor
-            seg.layer?.cornerRadius = 0.5
-            seg.translatesAutoresizingMaskIntoConstraints = false
-            return seg
-        }
-        for seg in batSegments {
-            batStack.addArrangedSubview(seg)
-        }
-
         statusBar.wantsLayer = true
-        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+        statusBar.isHidden = true
         statusBar.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(batTip)
         addSubview(batBody)
-        batBody.addSubview(batStack)
         batBody.addSubview(percentLabel)
         addSubview(statusBar)
 
@@ -890,21 +758,16 @@ private final class HorizontalBatteryWidgetView: NSView {
             batTip.leadingAnchor.constraint(equalTo: batBody.trailingAnchor, constant: 1),
             batTip.centerYAnchor.constraint(equalTo: batBody.centerYAnchor),
             batTip.widthAnchor.constraint(equalToConstant: 2),
-            batTip.heightAnchor.constraint(equalToConstant: 8),
+            batTip.heightAnchor.constraint(equalToConstant: 7),
 
             batBody.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -0.5),
             batBody.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             trailingAnchor.constraint(equalTo: batTip.trailingAnchor, constant: 2),
-            batBody.heightAnchor.constraint(equalToConstant: 24),
+            batBody.heightAnchor.constraint(equalToConstant: 20),
 
             percentLabel.leadingAnchor.constraint(equalTo: batBody.leadingAnchor, constant: 3),
             percentLabel.trailingAnchor.constraint(equalTo: batBody.trailingAnchor, constant: -3),
             percentLabel.centerYAnchor.constraint(equalTo: batBody.centerYAnchor),
-
-            batStack.topAnchor.constraint(equalTo: batBody.topAnchor, constant: 1.5),
-            batStack.leadingAnchor.constraint(equalTo: batBody.leadingAnchor, constant: 1.5),
-            batStack.trailingAnchor.constraint(equalTo: batBody.trailingAnchor, constant: -1.5),
-            batStack.bottomAnchor.constraint(equalTo: batBody.bottomAnchor, constant: -1.5),
 
             statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -933,15 +796,8 @@ private final class HorizontalBatteryWidgetView: NSView {
         batPercent = clamped
         batCharging = isCharging
         percentLabel.stringValue = "\(clamped)%"
-        let litColor = chargeColor.withAlphaComponent(isCharging ? 0.30 : 0.22)
-        batBody.layer?.borderColor = TBTheme.textSecondary.withAlphaComponent(0.55).cgColor
-        batTip.layer?.backgroundColor = TBTheme.textSecondary.withAlphaComponent(0.55).cgColor
-        let dimColor = NSColor(white: 1.0, alpha: 0.04)
-        let litCount = clamped <= 0 ? 0 : min(5, max(1, (clamped + 19) / 20))
-        for (idx, seg) in batSegments.enumerated() {
-            seg.layer?.backgroundColor = (idx < litCount ? litColor : dimColor).cgColor
-        }
-        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+        batBody.layer?.borderColor = chargeColor.withAlphaComponent(0.95).cgColor
+        batTip.layer?.backgroundColor = chargeColor.withAlphaComponent(0.95).cgColor
     }
 
     @objc private func onTap() {
@@ -1003,7 +859,7 @@ private final class GpuScaleToggleWidgetView: NSView {
         knobView.translatesAutoresizingMaskIntoConstraints = false
 
         statusBar.wantsLayer = true
-        statusBar.layer?.backgroundColor = TBTheme.hairline.cgColor
+        statusBar.isHidden = true
         statusBar.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(titleLabel)
@@ -1158,34 +1014,13 @@ private final class GpuScaleToggleWidgetView: NSView {
 }
 
 private final class CpuPowerProfileWidgetView: NSView {
-    private static let modeDefaultsKey = "atb_cpu_power_mode"
-    private static var scriptPath: String {
-        let candidates: [String?] = [
-            Bundle.main.resourcePath.map { "\($0)/PowerMode/apply_mode.sh" },
-            "/Library/Application Support/AwesomeTouchBar/PowerMode/apply_mode.sh",
-            NSHomeDirectory() + "/Downloads/MMIOShift/apply_mode.sh"
-        ]
-        for case let path? in candidates where FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        return Bundle.main.resourcePath.map { "\($0)/PowerMode/apply_mode.sh" }
-            ?? "/Applications/AwesomeTouchBar.app/Contents/Resources/PowerMode/apply_mode.sh"
-    }
-
+    private let powerMode = PowerModeController.shared
     private let iconView = NSImageView()
-    private let topLabel = NSTextField(labelWithString: "Максимум · 35/45W")
-    private let bottomLabel = NSTextField(labelWithString: "Turbo ON")
+    private let topLabel = NSTextField(labelWithString: "Питание")
+    private let bottomLabel = NSTextField(labelWithString: "Проверка…")
     private let barBg = NSView()
     private let barFill = NSView()
     private var fillWidthConstraint: NSLayoutConstraint?
-
-    private var currentMode: CPUPowerMode = {
-        if let raw = UserDefaults.standard.string(forKey: modeDefaultsKey),
-           let m = CPUPowerMode(migratingRaw: raw) {
-            return m
-        }
-        return .max
-    }()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1249,15 +1084,10 @@ private final class CpuPowerProfileWidgetView: NSView {
         click.allowedTouchTypes = [.direct]
         addGestureRecognizer(click)
 
-        renderMode()
-    }
-
-    private func renderBottomLine() {
-        let f = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
-        bottomLabel.attributedStringValue = NSAttributedString(
-            string: currentMode.turboLabel,
-            attributes: [.font: f, .foregroundColor: TBTheme.textSecondary]
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(powerModeChanged), name: PowerModeController.didChange, object: nil
         )
+        renderMode()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1274,100 +1104,78 @@ private final class CpuPowerProfileWidgetView: NSView {
 
     private func updateBarWidth() {
         let totalW = max(1, barBg.bounds.width)
-        fillWidthConstraint?.constant = totalW * CGFloat(currentMode.levelPercent / 100.0)
+        fillWidthConstraint?.constant = totalW * CGFloat((powerMode.state.mode?.levelPercent ?? 0) / 100)
     }
 
     private func renderMode() {
-        iconView.image = NSImage(systemSymbolName: currentMode.symbol, accessibilityDescription: nil)?
+        let state = powerMode.state
+        let mode = state.mode
+        let accent = mode?.accent ?? TBTheme.textSecondary
+        let symbol = powerMode.isBusy ? "arrow.triangle.2.circlepath" : (mode?.symbol ?? "power")
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
-        iconView.contentTintColor = currentMode.accent
+        iconView.contentTintColor = accent
 
-        let f = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
-        let fBold = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
-        let top = NSMutableAttributedString(
-            string: currentMode.shortTitle,
-            attributes: [.font: fBold, .foregroundColor: currentMode.accent]
-        )
-        top.append(NSAttributedString(
-            string: " · \(currentMode.shortPower)",
-            attributes: [.font: f, .foregroundColor: TBTheme.textPrimary]
-        ))
-        topLabel.attributedStringValue = top
-        renderBottomLine()
-        barFill.layer?.backgroundColor = currentMode.accent.cgColor
+        topLabel.stringValue = mode.map { state.hasHardwareLimits ? "\($0.shortTitle) · \($0.shortPower)" : $0.shortTitle }
+            ?? "Питание"
+        topLabel.textColor = accent
+        if powerMode.isBusy {
+            bottomLabel.stringValue = "Проверка…"
+        } else if state.outcome == "partial" {
+            bottomLabel.stringValue = "Применено частично"
+        } else if let mode {
+            bottomLabel.stringValue = state.hasHardwareLimits ? mode.turboLabel :
+                (mode == .eco ? "Экономия вкл." : "Экономия выкл.")
+        } else {
+            bottomLabel.stringValue = state.message
+        }
+        let preference = powerMode.preferredMode.map { "Последний выбор — \($0.shortTitle)" }
+        toolTip = [state.outcome == "ok" && mode != nil ? nil : state.message, preference]
+            .compactMap { $0 }.joined(separator: "\n")
+        barFill.layer?.backgroundColor = accent.cgColor
         updateBarWidth()
     }
 
     @objc private func onTap() {
-        let next: CPUPowerMode = currentMode == .eco ? .max : .eco
-        applyMode(next)
+        powerMode.toggle()
     }
 
-    private var isApplyingMode = false
-
-    private func applyMode(_ mode: CPUPowerMode) {
-        guard !isApplyingMode else { return }
-        isApplyingMode = true
-
-        // Instant visual feedback while apply_mode.sh runs in background
-        layer?.backgroundColor = TBTheme.surfaceRaised.cgColor
-        iconView.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
-        iconView.contentTintColor = mode.accent
-        bottomLabel.attributedStringValue = NSAttributedString(
-            string: "→ \(mode.shortTitle)...",
-            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .semibold), .foregroundColor: mode.accent]
-        )
-        barFill.layer?.backgroundColor = mode.accent.cgColor
-        ScreenHUDController.shared.show(
-            symbol: "arrow.triangle.2.circlepath",
-            value: Float(mode.levelPercent / 100.0),
-            text: "→ \(mode.shortTitle.uppercased())...",
-            accent: mode.accent
-        )
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let task = Process()
-            task.launchPath = "/usr/bin/sudo"
-            task.arguments = ["-n", Self.scriptPath, mode.rawValue]
-            func run(_ process: Process) -> Bool {
-                do {
-                    try process.run()
-                    process.waitUntilExit()
-                    return process.terminationStatus == 0
-                } catch { return false }
+    @objc private func powerModeChanged() {
+        renderMode()
+        if let message = powerMode.operationMessage {
+            let state = powerMode.state
+            if state.reason == "setup" {
+                showPowerModeSetup()
+                return
             }
-            var applied = run(task)
-            if !applied {
-                let osa = Process()
-                osa.launchPath = "/usr/bin/osascript"
-                let command = "'" + Self.scriptPath.replacingOccurrences(of: "'", with: "'\\''") + "' " + mode.rawValue
-                let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-                osa.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
-                applied = run(osa)
-            }
-            let succeeded = applied
-            DispatchQueue.main.async {
-                self.isApplyingMode = false
-                self.layer?.backgroundColor = TBTheme.surface.cgColor
-                if succeeded {
-                    self.currentMode = mode
-                    UserDefaults.standard.set(mode.rawValue, forKey: Self.modeDefaultsKey)
-                    self.renderMode()
-                    ScreenHUDController.shared.show(
-                        symbol: mode.symbol,
-                        value: Float(mode.levelPercent / 100.0),
-                        text: "\(mode.shortTitle.uppercased()) · \(mode.shortPower)",
-                        accent: mode.accent
-                    )
-                } else {
-                    self.renderMode()
-                    ScreenHUDController.shared.show(symbol: "exclamationmark.triangle", value: 0,
-                        text: "Режим не применён", accent: TBTheme.crit)
-                }
-            }
+            let success = state.outcome == "ok"
+            ScreenHUDController.shared.show(
+                symbol: success ? (state.mode?.symbol ?? "checkmark") : "exclamationmark.triangle",
+                value: success ? Float((state.mode?.levelPercent ?? 0) / 100) : 0,
+                text: message,
+                accent: success ? (state.mode?.accent ?? TBTheme.ok) : TBTheme.crit
+            )
         }
     }
+
+    private func showPowerModeSetup() {
+        let alert = NSAlert()
+        alert.messageText = "Настроить Power Mode?"
+        alert.informativeText = "Для переключения профилей нужно один раз установить помощник. Terminal может запросить пароль администратора macOS."
+        alert.addButton(withTitle: "Открыть Terminal")
+        alert.addButton(withTitle: "Отмена")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let setup = Bundle.main.url(forResource: "configure", withExtension: "command", subdirectory: "PowerMode"),
+              NSWorkspace.shared.open(setup) else {
+            let error = NSAlert()
+            error.messageText = "Не удалось открыть настройку Power Mode"
+            error.informativeText = "Проверьте, что приложение собрано со скриптом настройки Power Mode."
+            error.runModal()
+            return
+        }
+    }
+
 }
 
 // MARK: - Compact Storage + RAM Widget (Top: Disk, Bottom: RAM)
@@ -2061,6 +1869,7 @@ private final class ScreenHUDController {
         pctLabel.font = .monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
         pctLabel.textColor = TBTheme.textPrimary
         pctLabel.alignment = .center
+        pctLabel.lineBreakMode = .byTruncatingTail
         pctLabel.translatesAutoresizingMaskIntoConstraints = false
 
         barBg.wantsLayer = true
@@ -2088,7 +1897,8 @@ private final class ScreenHUDController {
             iconView.heightAnchor.constraint(equalToConstant: 44),
 
             pctLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 8),
-            pctLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            pctLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            pctLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
 
             barBg.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             barBg.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
@@ -2468,93 +2278,6 @@ private final class ClockWidgetView: NSView {
     }
 }
 
-// MARK: - Mini Visualizer (6-Bar Equalizer)
-
-private final class MiniVisualizerView: NSView {
-    private var bars: [NSView] = []
-    private var timer: Timer?
-
-    var isPlaying: Bool = false {
-        didSet {
-            for b in bars {
-                b.layer?.backgroundColor = (isPlaying ? NSColor.systemGreen : NSColor(white: 0.45, alpha: 1)).cgColor
-            }
-        }
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(srgbRed: 0x1C/255.0, green: 0x1C/255.0, blue: 0x1E/255.0, alpha: 1).cgColor
-        layer?.cornerRadius = 8
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 26).isActive = true
-        widthAnchor.constraint(equalToConstant: 28).isActive = true
-
-        for i in 0..<14 {
-            let v = NSView(frame: NSRect(x: 6 + i * 5, y: 5, width: 3, height: 4))
-            v.wantsLayer = true
-            v.layer?.backgroundColor = NSColor(white: 0.45, alpha: 1).cgColor
-            v.layer?.cornerRadius = 1
-            addSubview(v)
-            bars.append(v)
-        }
-
-        timer = Timer.scheduledTimer(withTimeInterval: 0.16, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            for b in self.bars {
-                b.frame.size.height = self.isPlaying ? CGFloat.random(in: 4...16) : CGFloat.random(in: 2...5)
-            }
-        }
-    }
-
-    override func layout() {
-        super.layout()
-        let count = bars.count
-        guard count > 0, bounds.width > 12 else { return }
-        let usableW = bounds.width - 12
-        let step = usableW / CGFloat(count)
-        let barW = max(2, step - 2)
-        for (i, b) in bars.enumerated() {
-            b.frame.origin.x = 6 + CGFloat(i) * step
-            b.frame.size.width = barW
-        }
-    }
-
-    private static func makeOpenAIIcon(size: CGFloat) -> NSImage {
-        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let cx = rect.midX
-            let cy = rect.midY
-            let r = size * 0.24
-            ctx.setStrokeColor(NSColor(srgbRed: 0.95, green: 0.95, blue: 0.97, alpha: 1).cgColor)
-            ctx.setLineWidth(1.35)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-
-            for i in 0..<6 {
-                let angle = CGFloat(i) * (.pi / 3.0)
-                ctx.saveGState()
-                ctx.translateBy(x: cx, y: cy)
-                ctx.rotate(by: angle)
-                let path = CGMutablePath()
-                path.addRoundedRect(
-                    in: CGRect(x: -r * 0.55, y: 0.6, width: r * 1.1, height: size * 0.38),
-                    cornerWidth: r * 0.55,
-                    cornerHeight: r * 0.55
-                )
-                ctx.addPath(path)
-                ctx.strokePath()
-                ctx.restoreGState()
-            }
-            return true
-        }
-        return img
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-}
-
 // MARK: - Input Source Widget (RU/EN)
 
 private final class InputSourceWidgetView: NSButton {
@@ -2590,16 +2313,6 @@ private final class InputSourceWidgetView: NSButton {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let frame = NSRect(x: 2, y: bounds.midY - 12.5, width: bounds.width - 4, height: 24)
-        let outline = NSBezierPath(roundedRect: frame.insetBy(dx: 0.65, dy: 0.65),
-                                   xRadius: 1.55, yRadius: 1.55)
-        outline.lineWidth = 1.3
-        TBTheme.textSecondary.withAlphaComponent(0.65).setStroke()
-        outline.stroke()
-    }
 
     func update() {
         guard let src = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
@@ -3051,6 +2764,9 @@ private final class PowerMenuController {
             p.arguments = ["-e", "tell application \"System Events\" to restart"]
             try? p.run()
         },
+        GraphiteMenuItem(title: "Восстановить настройки питания", symbol: "arrow.uturn.backward", accent: nil, isActive: false) {
+            PowerModeController.shared.restore()
+        },
         GraphiteMenuItem(title: "Выключить", symbol: "power", accent: TBTheme.crit, isActive: false) {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -3210,52 +2926,6 @@ private final class AILimitsWidgetView: NSView {
             ctx.addPath(path)
             ctx.fillPath()
             return true
-        }
-    }
-}
-
-// MARK: - 4-Bar Equalizer
-
-private final class EqualizerView: NSView {
-    private var bars: [NSView] = []
-    private var timer: Timer?
-
-    var isAnimating: Bool = false {
-        didSet {
-            if isAnimating == oldValue { return }
-            if isAnimating {
-                timer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: true) { [weak self] _ in
-                    self?.tick()
-                }
-            } else {
-                timer?.invalidate()
-                timer = nil
-                for b in bars {
-                    b.frame.size.height = 3
-                }
-            }
-        }
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        for i in 0..<4 {
-            let v = NSView(frame: NSRect(x: i * 5, y: 0, width: 3, height: 4))
-            v.wantsLayer = true
-            v.layer?.backgroundColor = NSColor.systemGreen.cgColor
-            v.layer?.cornerRadius = 1
-            addSubview(v)
-            bars.append(v)
-        }
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func tick() {
-        for b in bars {
-            b.frame.size.height = CGFloat.random(in: 4...16)
         }
     }
 }

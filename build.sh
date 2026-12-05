@@ -23,8 +23,9 @@ echo "==> Compiling Swift sources..."
 swiftc -O -sdk "$SDK_PATH" \
     -import-objc-header Sources/ObjCBridge/include/DFRBridge.h \
     Sources/AwesomeTouchBar/Telemetry.swift \
-    Sources/AwesomeTouchBar/MediaAndAudio.swift \
+    Sources/AwesomeTouchBar/SystemAudio.swift \
     Sources/AwesomeTouchBar/TouchBarController.swift \
+    Sources/AwesomeTouchBar/PowerMode.swift \
     Sources/AwesomeTouchBar/main.swift \
     "$BUILD_DIR/DFRBridge.o" \
     -framework AppKit \
@@ -32,19 +33,28 @@ swiftc -O -sdk "$SDK_PATH" \
     -framework CoreAudio \
     -framework AudioToolbox \
     -framework CoreGraphics \
-    -framework AVFoundation \
     -o "$MACOS_DIR/AwesomeTouchBar"
 
 cp "Info.plist" "$CONTENTS_DIR/Info.plist"
 if [ -f "AppIcon.icns" ]; then
     cp "AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi
-if [ -d "PowerMode" ]; then
-    cp -R "PowerMode" "$RESOURCES_DIR/PowerMode"
-    chmod +x "$RESOURCES_DIR/PowerMode/apply_mode.sh" "$RESOURCES_DIR/PowerMode/mmioshift" "$RESOURCES_DIR/PowerMode/voltageshift" 2>/dev/null || true
+echo "==> Packaging Power Mode..."
+POWER_RESOURCES="$RESOURCES_DIR/PowerMode"
+mkdir -p "$POWER_RESOURCES"
+cp PowerMode/apply_mode.sh PowerMode/install_helper.sh PowerMode/configure.command \
+    PowerMode/com.arthur.AwesomeTouchBar.ThermalController.plist \
+    PowerMode/com.arthur.AwesomeTouchBar.ThermalWatchdog.plist "$POWER_RESOURCES/"
+if [[ "$(uname -m)" == x86_64 ]]; then
+    clang++ -std=c++11 -O2 -Wall -Wextra -isysroot "$SDK_PATH" PowerMode/mmioshift.mm \
+        -framework IOKit -framework CoreFoundation -o "$POWER_RESOURCES/mmioshift"
+    swiftc -O -sdk "$SDK_PATH" -import-objc-header Sources/ObjCBridge/include/DFRBridge.h \
+        PowerMode/ThermalPolicy.swift PowerMode/Controller/main.swift "$BUILD_DIR/DFRBridge.o" \
+        -framework AppKit -framework IOKit -o "$POWER_RESOURCES/thermal-controller"
+    cp -RX PowerMode/MMIOShift.kext PowerMode/VoltageShift.kext "$POWER_RESOURCES/"
 fi
 echo "==> Cleaning AppleDouble files & signing app bundle (ad-hoc)..."
 dot_clean -m "$APP_DIR" || true
-codesign --force --deep --sign - "$APP_DIR"
+codesign --force --sign - "$APP_DIR"
 
 echo "==> Built: $(pwd)/$APP_DIR"
