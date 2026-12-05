@@ -51,7 +51,7 @@ private func invoke(_ arguments: [String]) -> HelperResult {
         thermalLogger.error("Cannot start helper operation \(arguments.first ?? "unknown", privacy: .public): \(String(describing: error), privacy: .public)")
         return .failure
     }
-    let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+    let deadline = ProcessInfo.processInfo.systemUptime + 3.0
     while process.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
         Thread.sleep(forTimeInterval: 0.02)
     }
@@ -178,8 +178,12 @@ while true {
             speedLimit = readSpeedLimit()
             nextSpeedLimitRead = now + 2
         }
-        let decision = policy.update(temperature: temperature, age: now - start, elapsed: now - previous,
-                                     speedLimit: speedLimit)
+        let elapsed = now - previous
+        if elapsed > 2 {
+            thermalLogger.error("Controller loop overran its one-second period by \(String(format: "%.1f", elapsed), privacy: .public) s; clamping the policy tick")
+        }
+        let decision = policy.update(temperature: temperature, age: now - start,
+                                     elapsed: min(elapsed, 2.0), speedLimit: speedLimit)
         previous = now
         switch decision {
         case .sensorFailure:

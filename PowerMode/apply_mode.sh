@@ -182,7 +182,8 @@ if [[ $1 != status && $1 != thermal && $1 != thermal-failsafe && $1 != thermal-r
 fi
 
 # Used by the controller and watchdog, including when normal reads have failed.
-# Leave the pending marker to surface the interrupted session to the user.
+# A successful safe write also clears the pending marker: the session is
+# intentionally over and the controller log records the failure.
 if [[ $1 == thermal-failsafe || $1 == thermal-recover ]]; then
     if [[ ! -e $thermal_active ]]; then reply ok "$backend" unknown none; exit 0; fi
     if [[ $1 == thermal-failsafe ]] &&
@@ -192,7 +193,7 @@ if [[ $1 == thermal-failsafe || $1 == thermal-recover ]]; then
     if [[ $backend != hardware ]] || ! touch -- "$pending"; then
         reply partial "$backend" unknown storage; exit 1
     fi
-    if "$helper_dir/mmioshift" thermal 8 12 0 >&2 && rm -f -- "$thermal_active"; then
+    if "$helper_dir/mmioshift" thermal 8 12 0 >&2 && rm -f -- "$thermal_active" "$pending"; then
         reply ok "$backend" unknown none; exit 0
     fi
     reply partial "$backend" unknown rollback; exit 1

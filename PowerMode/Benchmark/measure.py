@@ -19,7 +19,7 @@ parser.add_argument("--probe", required=True)
 parser.add_argument("--worker", required=True)
 parser.add_argument("--gpu-worker", help="optional Metal workload executable")
 parser.add_argument("--workers", type=int, default=1, choices=range(1, 5))
-parser.add_argument("--seconds", type=int, default=12, choices=range(1, 301))
+parser.add_argument("--seconds", type=int, default=12, choices=range(1, 1201))
 parser.add_argument("--stop-at", type=int, default=74, choices=range(68, 88), metavar="68..87")
 parser.add_argument("--start-below", type=int, default=68, choices=range(64, 80), metavar="64..79")
 parser.add_argument("--require-speed-limit", type=int, choices=range(1, 101),

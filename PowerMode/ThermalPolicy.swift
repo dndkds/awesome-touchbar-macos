@@ -118,7 +118,7 @@ struct ThermalPolicy {
         // Stay below the temperature where macOS starts cutting its own CPU
         // speed limit. The 88 °C ceiling remains the emergency backstop.
         if preThrottle && temperature >= 81 && reductionHold == 0 {
-            reductionHold = 4
+            reductionHold = 6
             reducedNearTarget = true
             let sustained = limits.sustainedWatts > 15 ? limits.sustainedWatts - 1 : limits.sustainedWatts
             limits = Limits(sustainedWatts: sustained,

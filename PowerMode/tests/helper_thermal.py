@@ -115,7 +115,7 @@ else:
     d = json.loads(model.read_text())
     assert (d["pl1"], d["pl2"], d["turbo"]) == (32832, 32864, 0)
     assert not (state / "thermal.active").exists()
-    assert (state / "pending.hardware").exists()
+    assert not (state / "pending.hardware").exists()
     run("thermal-failsafe", "session2", contains="\tok\t")
     (state / "thermal.active").write_text("")
     run("thermal-recover", contains="\tok\t")
