@@ -92,6 +92,37 @@ private func readTemperature() -> Double? {
     #endif
 }
 
+// macOS can cap the CPU below the package power limit. This read-only hint
+// lets the policy reduce power before the cap collapses frequency to a low
+// fixed value. Failures are ignored; temperature control still protects.
+private func readSpeedLimit() -> Int? {
+    let process = Process()
+    let output = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+    process.arguments = ["-g", "therm"]
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    process.standardInput = FileHandle.nullDevice
+    do { try process.run() } catch { return nil }
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+    while process.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+    if process.isRunning {
+        process.terminate()
+        process.waitUntilExit()
+        return nil
+    }
+    process.waitUntilExit()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    let text = String(decoding: data, as: UTF8.self)
+    for line in text.split(separator: "\n") where line.contains("CPU_Speed_Limit") {
+        let digits = line.filter(\.isNumber)
+        if let value = Int(digits), (1...100).contains(value) { return value }
+    }
+    return nil
+}
+
 guard CommandLine.arguments.count == 2,
       ["controller", "watchdog"].contains(CommandLine.arguments[1]),
       !stateDirectory.isEmpty, !helper.isEmpty else {
@@ -109,6 +140,8 @@ var policy = ThermalPolicy()
 var session = ""
 var lastAppliedLimits: ThermalPolicy.Limits?
 var previous = ProcessInfo.processInfo.systemUptime - 1
+var speedLimit: Int?
+var nextSpeedLimitRead: TimeInterval = 0
 
 while true {
     let start = ProcessInfo.processInfo.systemUptime
@@ -141,7 +174,12 @@ while true {
         }
         let temperature = readTemperature()
         let now = ProcessInfo.processInfo.systemUptime
-        let decision = policy.update(temperature: temperature, age: now - start, elapsed: now - previous)
+        if now >= nextSpeedLimitRead {
+            speedLimit = readSpeedLimit()
+            nextSpeedLimitRead = now + 2
+        }
+        let decision = policy.update(temperature: temperature, age: now - start, elapsed: now - previous,
+                                     speedLimit: speedLimit)
         previous = now
         switch decision {
         case .sensorFailure:
@@ -155,7 +193,7 @@ while true {
                 switch invoke(["thermal", activeSession, "\(limits.sustainedWatts)", "\(limits.burstWatts)", limits.turbo ? "1" : "0"]) {
                 case .success:
                     lastAppliedLimits = limits
-                    thermalLogger.info("Applied thermal limits PL1=\(limits.sustainedWatts, privacy: .public) W, PL2=\(limits.burstWatts, privacy: .public) W, Turbo=\(limits.turbo, privacy: .public)")
+                    thermalLogger.info("Applied thermal limits PL1=\(limits.sustainedWatts, privacy: .public) W, PL2=\(limits.burstWatts, privacy: .public) W, Turbo=\(limits.turbo, privacy: .public), OS speed limit=\(speedLimit.map(String.init) ?? "unknown", privacy: .public)")
                     if !heartbeat(ownHeartbeat) { failsafe(activeSession, reason: "cannot write heartbeat"); exit(1) }
                 case .busy:
                     if !heartbeat(ownHeartbeat) { failsafe(activeSession, reason: "cannot write heartbeat after helper contention"); exit(1) }

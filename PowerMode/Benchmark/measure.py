@@ -6,7 +6,9 @@ import io
 import json
 import math
 import os
+import re
 import selectors
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -20,10 +22,36 @@ parser.add_argument("--workers", type=int, default=1, choices=range(1, 5))
 parser.add_argument("--seconds", type=int, default=12, choices=range(1, 301))
 parser.add_argument("--stop-at", type=int, default=74, choices=range(68, 88), metavar="68..87")
 parser.add_argument("--start-below", type=int, default=68, choices=range(64, 80), metavar="64..79")
+parser.add_argument("--require-speed-limit", type=int, choices=range(1, 101),
+                    help="refuse to start until macOS CPU_Speed_Limit reaches this percentage")
+parser.add_argument("--start-timeout", type=int, default=180,
+                    help="seconds to wait for the required CPU speed limit before starting")
+parser.add_argument("--ghz-file", help="optional file updated by a privileged powermetrics loop")
 parser.add_argument("--trace", help="write sensor samples as JSON lines; must not already exist")
 args = parser.parse_args()
 if args.start_below >= args.stop_at:
     parser.error("--start-below must be lower than --stop-at")
+
+
+def cpu_speed_limit():
+    """Read macOS's own CPU speed limit, which can cap frequency below the PL."""
+    try:
+        output = subprocess.run(["pmset", "-g", "therm"], capture_output=True,
+                                text=True, timeout=1).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    values = re.findall(r"CPU_Speed_Limit\s*=\s*(\d+)", output)
+    return int(values[-1]) if values else None
+
+
+def cpu_ghz(path):
+    """Read the latest average CPU frequency from an external root sampler."""
+    try:
+        if time.time() - os.stat(path).st_mtime > 3: return None
+        value = float(open(path, encoding="utf-8").read().strip())
+        return value if math.isfinite(value) and 0 < value < 10 else None
+    except (OSError, ValueError):
+        return None
 
 required = ("TCXC", "TC0E", "TC0F", "TC1C", "TC2C", "control_max")
 probe = None
@@ -38,6 +66,12 @@ finished = None
 reason = "probe_failure"
 samples = 0
 trace = None
+speed_limit_samples = []
+speed_limit_sample = None
+speed_limit_time = 0.0
+ghz_samples = []
+ghz_sample = None
+wait_started = None
 try:
     if args.trace: trace = open(args.trace, "x", encoding="utf-8")
     probe = subprocess.Popen([args.probe, str((args.seconds + 10) * 4), "250"], stdout=subprocess.PIPE, bufsize=0)
@@ -74,11 +108,24 @@ try:
             last_sample = time.monotonic()
             samples += 1
             hottest = max(values)
+            if last_sample - speed_limit_time >= 1 or speed_limit_sample is None:
+                speed_limit_time = last_sample
+                speed_limit_sample = cpu_speed_limit()
+                if speed_limit_sample is not None:
+                    speed_limit_samples.append(speed_limit_sample)
+                if args.ghz_file:
+                    ghz_sample = cpu_ghz(args.ghz_file)
+                    if ghz_sample is not None:
+                        ghz_samples.append(ghz_sample)
             if trace:
                 sample = {"monotonic": last_sample, **dict(zip(required, values))}
                 fan_rpm = data.get("fan_rpm", "").strip()
                 if fan_rpm.isdecimal():
                     sample["fan_rpm"] = int(fan_rpm)
+                if speed_limit_sample is not None:
+                    sample["cpu_speed_limit"] = speed_limit_sample
+                if ghz_sample is not None:
+                    sample["ghz"] = ghz_sample
                 trace.write(json.dumps(sample) + "\n")
                 trace.flush()
             peak = hottest if peak is None else max(peak, hottest)
@@ -89,6 +136,14 @@ try:
                 if hottest >= args.start_below:
                     reason = "initial_temperature"
                     break
+                if args.require_speed_limit is not None and (
+                        speed_limit_sample is None or speed_limit_sample < args.require_speed_limit):
+                    if wait_started is None:
+                        wait_started = time.monotonic()
+                    if time.monotonic() - wait_started >= args.start_timeout:
+                        reason = "cpu_speed_limit"
+                        break
+                    continue
                 started = time.monotonic()
                 for _ in range(args.workers):
                     f = tempfile.TemporaryFile()
@@ -101,7 +156,7 @@ try:
             if any(worker.poll() is not None for worker in workers) or (gpu_worker and gpu_worker.poll() is not None):
                 reason = "worker_ended"
                 break
-        if reason in ("temperature_limit", "initial_temperature", "worker_ended"): break
+        if reason in ("temperature_limit", "initial_temperature", "cpu_speed_limit", "worker_ended"): break
 except KeyboardInterrupt:
     reason = "interrupted"
 except (OSError, ValueError, KeyError, UnicodeError) as error:
@@ -160,6 +215,12 @@ if gpu_errors:
 print(json.dumps({"reason": reason, "workers": len(workers), "samples": samples,
                   "start_below_c": args.start_below,
                   "stop_at_c": args.stop_at,
+                  "require_speed_limit": args.require_speed_limit,
+                  "min_cpu_speed_limit": min(speed_limit_samples) if speed_limit_samples else None,
+                  "last_cpu_speed_limit": speed_limit_samples[-1] if speed_limit_samples else None,
+                  "min_ghz": min(ghz_samples) if ghz_samples else None,
+                  "median_ghz": round(statistics.median(ghz_samples), 2) if ghz_samples else None,
+                  "max_ghz": max(ghz_samples) if ghz_samples else None,
                   "elapsed_s": round(finished - started, 2) if started is not None else 0,
                   "peak_c": peak, "operations_per_second": total_rate([rate for rate, _ in cpu_rates]),
                   "gpu_threads_per_second": total_rate([gpu_rate]),

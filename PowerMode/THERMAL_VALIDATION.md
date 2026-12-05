@@ -89,3 +89,24 @@ The next candidate keeps the burst cap once measured temperature reaches 80 °C 
 The candidate above was installed and completed a 200.02 s mixed run with four CPU workers and Metal. It peaked at 86.00 °C across 760 temperature samples. All 39 status checks returned hardware `max`. Over the final full minute the workloads reported 522,280,644 CPU operations/s and 173,572,694 GPU threads/s, and the median control temperature was 76.28 °C. These measurements do not show sustained operation at 88 °C. A brief core sensor spike to 86 °C triggered the projected-temperature fallback to 8/12 W during the run.
 
 The working tree was aligned with that installed policy. The later change to the response to a single temperature spike was not installed. The installed controller's SHA-256 matched the tested payload (`274b9a97f56b10925589275960ab659a941d2e14284d56ffe9fa027990fcf07c`). The temperature and runtime traces are `measurements/2026-12-06-mixed-200s-temperature.jsonl` and `measurements/2026-12-06-mixed-200s-runtime.jsonl`.
+
+## CPU speed-limit calibration
+
+`pmset -g therm` showed that macOS was independently reducing `CPU_Speed_Limit` to 30 % during mixed load. This matches the 0.5–0.7 GHz readings on the Touch Bar: the PL was not the only limiter. `Benchmark/measure.py` now records this limit and can wait for a clean start (`--require-speed-limit`). A temporary root `powermetrics` loop written during the preceding session supplied the system average frequency through `--ghz-file`.
+
+A 300 s mixed run with the former 35 W cap peaked at 80.54 °C, but the OS limit fell to 25–35 %; the run averaged 278,985,499 CPU operations/s and 114,820,960 GPU threads/s. A separate 60 s CPU-only run at 24 W kept the limit at 100 % and reported 511,731,085 CPU operations/s. The 35 W cap was therefore counterproductive under sustained mixed load.
+
+The calibrated policy now:
+
+- caps PL1/PL2 at 22/26 W and ramps with the same fast/ordinary steps;
+- keeps a proactive 79–81 °C band when a speed limit is available: trim at 81 °C measured, ramp only below 79 °C measured or 81 °C projected;
+- reads `pmset -g therm` every two seconds; below 90 % it trims 4 W (6 W below 70 %) with an 8 s cooldown, and it does not ramp below 95 %;
+- retains the 87.5 °C measured / 88 °C projected emergency fallback to 8/12 W with Turbo disabled.
+
+Final validation on 2026-12-06:
+
+- Mixed CPU + Metal, 300.08 s, four CPU workers: peak **82.02 °C**, minimum OS speed limit **87 %**, final 87 %, last full minute **479,036,817 CPU operations/s** and **142,760,955 GPU threads/s**. The median system average frequency was 1.40 GHz. Trace: `measurements/2026-12-06-mixed-300s-guard-020503.jsonl`.
+- CPU-only, 300.02 s, four workers: peak **83.00 °C**, minimum/final OS speed limit **87 %**, last full minute **920,487,604 CPU operations/s**; median system average frequency **2.87 GHz** (min 1.40, max 3.34). Trace: `measurements/2026-12-06-cpu-300s-guard-021142.jsonl`.
+- The preceding 22 W run without the proactive band dipped to 82 % and averaged 449,637,409 CPU operations/s (`measurements/2026-12-06-mixed-300s-cap22-015513.jsonl`). The guard kept the OS limit at 87–100 % and raised the final minute to 479 million operations/s.
+
+The installed controller's SHA-256 is `bcb9cab67453aaf1d6fdd1f92de5659f620a930c32385682dd20f0a8c0595688`, matching the built payload. The `pmset` value is the last macOS notification and can lag the actual state; the 81 °C band is calibrated to this machine's observed governor threshold. Sleep/wake, reboot and simultaneous controller/watchdog failure were not re-run during this calibration. The 88 °C ceiling remains software-enforced and is not a hardware guarantee.
