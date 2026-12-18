@@ -21,7 +21,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
         present()
 
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        // Телеметрия (температуры/нагрузка меняются медленно) — опрос раз в 2 сек
+        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 guard let self = self else { return }
@@ -133,11 +134,52 @@ final class AwesomeTouchBarView: NSView {
 
     // Normal mode: Telemetry
     private let gpuScaleWidget = GpuScaleToggleWidgetView()
-    private let cpuModeWidget = CpuPowerProfileWidgetView()
     private let storageRamWidget = StorageRamWidgetView()
     private let cpuFanWidget = CpuFanWidgetView()
+    private var throttleStreak = 0
+    private var pulseTimer: Timer?
+    private var pulsing = false
+    private static let fanModeFile = "/var/tmp/atb_fan_mode"
+    // Запрошенный режим показываем сразу, пока SMC не подтвердит: демон опрашивает
+    // файл раз в несколько секунд, и без этого виджет «отпрыгивает» назад.
+    private var fanPending: (command: String, value: Float, until: Date)?
+    private var lastRequestedRpm = -1000
+
+    private var fanRange: (min: Double, max: Double) {
+        let lo = ATBReadSMCValue("F0Mn")
+        let hi = ATBReadSMCValue("F0Mx")
+        let minRpm = lo > 0 ? lo : 1200.0
+        let maxRpm = hi > minRpm ? hi : 7200.0
+        return (minRpm, maxRpm)
+    }
+
+    // В принудительном режиме достоверен целевой F0Tg; в авто SMC держит там
+    // устаревшее значение, поэтому смотрим на фактические обороты.
+    private var fanLiveValue: Float {
+        let range = fanRange
+        let rpm = telemetry.fanMode == 1 ? ATBReadSMCValue("F0Tg") : ATBReadSMCValue("F0Ac")
+        guard rpm > 0, range.max > range.min else { return 1.0 }
+        return Float(max(0.0, min(1.0, (rpm - range.min) / (range.max - range.min))))
+    }
+
+    private var fanPendingLive: (command: String, value: Float)? {
+        guard let pending = fanPending else { return nil }
+        if pending.until < Date() {
+            fanPending = nil
+            return nil
+        }
+        let confirmed = pending.command == "auto"
+            ? telemetry.fanMode == 0
+            : (telemetry.fanMode == 1 && abs(fanLiveValue - pending.value) < 0.05)
+        if confirmed {
+            fanPending = nil
+            return nil
+        }
+        return (pending.command, pending.value)
+    }
     private let batteryWidget = HorizontalBatteryWidgetView()
     private let volBtn = TouchScrubButtonView()
+    private let fanBtn = TouchScrubButtonView()
     private let brightBtn = TouchScrubButtonView()
     private let kbdBtn = TouchScrubButtonView()
     private let clockWidget = ClockWidgetView()
@@ -182,6 +224,8 @@ final class AwesomeTouchBarView: NSView {
                 stack.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
         }
+
+        cpuFanWidget.onFanToggle = { [weak self] in self?.toggleFanMode() }
 
         setupNormalMode()
         setupBrightnessMode()
@@ -311,6 +355,45 @@ final class AwesomeTouchBarView: NSView {
             }
         )
 
+        // Модуль кулера: тап — авто/максимум, протяжка — конкретные обороты.
+        fanBtn.configure(
+            getValue: { [weak self] in
+                guard let self = self else { return 1.0 }
+                if let pending = self.fanPendingLive { return pending.value }
+                return self.fanLiveValue
+            },
+            setValue: { [weak self] v in
+                guard let self = self else { return }
+                let range = self.fanRange
+                let rpm = Int((range.min + Double(v) * (range.max - range.min)).rounded())
+                // Протяжка дёргает setValue на каждый кадр.
+                if abs(rpm - self.lastRequestedRpm) < 60 { return }
+                self.lastRequestedRpm = rpm
+                self.setFanMode("set \(rpm)")
+            },
+            isMutedOrOff: { [weak self] in
+                guard let self = self else { return false }
+                if let pending = self.fanPendingLive { return pending.command == "auto" }
+                return self.telemetry.fanMode == 0
+            },
+            symbolForState: { _, isOff in isOff ? "fanblades" : "fanblades.fill" },
+            hudSymbolForState: { _, isOff in isOff ? "fanblades" : "fanblades.fill" },
+            tintForState: { [weak self] _, isOff in
+                let temp = self?.telemetry.cpuTempC ?? 0
+                if temp >= 92 { return TBTheme.crit }
+                if temp >= 85 { return TBTheme.orange }
+                return isOff ? TBTheme.textSecondary : TBTheme.textPrimary
+            },
+            offText: "AUTO",
+            // Проценты врали бы: 0 % здесь — это не остановка, а минимум SMC (1200).
+            valueText: { [weak self] v in
+                guard let self = self else { return "--" }
+                let range = self.fanRange
+                return "\(Int((range.min + Double(v) * (range.max - range.min)).rounded()))"
+            },
+            onTap: { [weak self] in self?.toggleFanMode() }
+        )
+
         let powerBtn = NSButton()
         styleSymbolButton(powerBtn, symbol: "power", width: 24, action: #selector(onPowerMenu))
         powerBtn.contentTintColor = TBTheme.crit
@@ -324,7 +407,7 @@ final class AwesomeTouchBarView: NSView {
         leftSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         normalStack.addArrangedSubview(leftSpacer)
 
-        for v in [gpuScaleWidget, cpuModeWidget, cpuFanWidget, storageRamWidget, volBtn, brightBtn, kbdBtn, inputWidget, batteryWidget, clockWidget, powerBtn] {
+        for v in [gpuScaleWidget, cpuFanWidget, storageRamWidget, fanBtn, volBtn, brightBtn, kbdBtn, inputWidget, batteryWidget, clockWidget, powerBtn] {
             v.setContentHuggingPriority(.required, for: .horizontal)
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
             normalStack.addArrangedSubview(v)
@@ -451,22 +534,100 @@ final class AwesomeTouchBarView: NSView {
             cpuGHz: t.cpuGHz,
             cpuTempC: t.cpuTempC,
             powerWatts: t.powerWatts,
-            fanRPM: t.fanRPM
+            fanRPM: t.fanRPM,
+            cpuSpeedLimit: t.cpuSpeedLimit,
+            coreLoad: t.coreLoad,
+            fanMode: t.fanMode
         )
+        updateThrottleAlert(limit: t.cpuSpeedLimit)
         storageRamWidget.update(
             diskUsedGB: t.diskUsedGB,
             diskTotalGB: t.diskTotalGB,
             ramUsedGB: t.ramUsedGB,
             ramTotalGB: t.ramTotalGB,
-            ramPercent: t.ramPercent
+            ramPercent: t.ramPercent,
+            swapUsedGB: t.swapUsedGB,
+            compressedGB: t.compressedGB
         )
-        batteryWidget.updateBattery(percent: t.batteryPercent, isCharging: t.isCharging)
+        batteryWidget.updateBattery(percent: t.batteryPercent, isCharging: t.isCharging, tempC: t.batteryTempC)
+        fanBtn.update()
         volBtn.update()
         brightBtn.update()
         kbdBtn.update()
         clockWidget.update()
         inputWidget.update()
         gpuScaleWidget.update()
+    }
+
+    // MARK: - Throttle alert & fan control
+
+    // Разовое падение лимита — норма. Пульс включаем, только если < 90 держится
+    // дольше 10 с: телеметрия опрашивается раз в 2 с, значит нужно 5 подряд.
+    private func updateThrottleAlert(limit: Int) {
+        if limit < 90 { throttleStreak += 1 } else { throttleStreak = 0 }
+        if throttleStreak >= 5 { startThrottlePulse() } else { stopThrottlePulse() }
+    }
+
+    private func startThrottlePulse() {
+        guard pulseTimer == nil else { return }
+        pulsing = false
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.pulsing.toggle()
+            self.cpuFanWidget.alphaValue = self.pulsing ? 0.45 : 1.0
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pulseTimer = timer
+    }
+
+    private func stopThrottlePulse() {
+        guard pulseTimer != nil else { return }
+        pulseTimer?.invalidate()
+        pulseTimer = nil
+        cpuFanWidget.alphaValue = 1.0
+    }
+
+    private func toggleFanMode() {
+        lastRequestedRpm = -1000
+        let effective = fanPendingLive?.command
+            ?? (telemetry.fanMode == 0 ? "auto" : "max")
+        setFanMode(effective == "auto" ? "max" : "auto")
+    }
+
+    private func setFanMode(_ mode: String) {
+        // Писать в SMC пользователю не разрешено (kIOReturnNotPrivileged), поэтому
+        // публикуем запрос в файл, а исполняет его root-демон com.arthur.fan100.
+        let range = fanRange
+        let value: Float
+        if mode == "auto" {
+            value = fanLiveValue
+        } else if let rpm = Int(mode.split(separator: " ").last ?? "") {
+            value = range.max > range.min
+                ? Float((Double(rpm) - range.min) / (range.max - range.min))
+                : 1.0
+        } else {
+            value = 1.0
+        }
+        fanPending = (mode, max(0.0, min(1.0, value)), Date().addingTimeInterval(20))
+        try? mode.write(toFile: Self.fanModeFile, atomically: true, encoding: .utf8)
+        fanBtn.update()
+
+        let isAuto = mode == "auto"
+        let text: String
+        if isAuto {
+            text = "Кулер: авто"
+        } else if let rpm = Int(mode.split(separator: " ").last ?? ""), mode.hasPrefix("set") {
+            text = "\(rpm) RPM"
+        } else {
+            text = "Кулер: максимум"
+        }
+        ScreenHUDController.shared.show(
+            symbol: isAuto ? "fanblades" : "fanblades.fill",
+            value: isAuto ? 0 : value,
+            text: text,
+            accent: isAuto ? TBTheme.textSecondary : TBTheme.textPrimary,
+            duration: 1.4
+        )
     }
 
     // MARK: - Actions
@@ -527,14 +688,52 @@ final class AwesomeTouchBarView: NSView {
 
 // MARK: - Compact CPU + Fan Widget (Top: CPU %/GHz/°C, Bottom: Fan RPM + Watts)
 
+// MARK: - Per-core load bars
+
+private final class CoreBarsView: NSView {
+    var loads: [Double] = []
+    var forceCrit = false
+
+    override var isFlipped: Bool { true }
+
+    func update(loads: [Double], forceCrit: Bool) {
+        let rounded = loads.map { Int($0.rounded()) }
+        let previous = self.loads.map { Int($0.rounded()) }
+        let changed = rounded != previous || forceCrit != self.forceCrit
+        self.loads = loads
+        self.forceCrit = forceCrit
+        if changed { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard loads.count > 1 else { return }
+        let gap: CGFloat = 1
+        let count = CGFloat(loads.count)
+        let slot = (bounds.width - gap * (count - 1)) / count
+        guard slot > 0 else { return }
+        for (index, value) in loads.enumerated() {
+            let x = CGFloat(index) * (slot + gap)
+            let track = NSRect(x: x, y: 0, width: slot, height: bounds.height)
+            TBTheme.hairline.setFill()
+            track.fill()
+            let fraction = max(0.0, min(1.0, value / 100.0))
+            let fill = NSRect(x: x, y: track.height * (1 - CGFloat(fraction)),
+                              width: slot, height: track.height * CGFloat(fraction))
+            let color = forceCrit ? TBTheme.crit : TBTheme.metricColor(for: value)
+            color.setFill()
+            fill.fill()
+        }
+    }
+}
+
 private final class CpuFanWidgetView: NSView {
     private let topIcon = NSImageView()
     private let topLabel = NSTextField(labelWithString: "0%")
     private let bottomIcon = NSImageView()
     private let bottomLabel = NSTextField(labelWithString: "0 RPM")
     private let barBg = NSView()
-    private let barFill = NSView()
-    private var fillWidthConstraint: NSLayoutConstraint?
+    private let coreBars = CoreBarsView()
+    var onFanToggle: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -568,19 +767,14 @@ private final class CpuFanWidgetView: NSView {
         barBg.layer?.backgroundColor = TBTheme.hairline.cgColor
         barBg.translatesAutoresizingMaskIntoConstraints = false
 
-        barFill.wantsLayer = true
-        barFill.layer?.backgroundColor = TBTheme.ok.cgColor
-        barFill.translatesAutoresizingMaskIntoConstraints = false
+        coreBars.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(topIcon)
         addSubview(topLabel)
         addSubview(bottomIcon)
         addSubview(bottomLabel)
         addSubview(barBg)
-        barBg.addSubview(barFill)
-
-        let wConstraint = barFill.widthAnchor.constraint(equalToConstant: 0)
-        self.fillWidthConstraint = wConstraint
+        barBg.addSubview(coreBars)
 
         NSLayoutConstraint.activate([
             topIcon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
@@ -604,22 +798,37 @@ private final class CpuFanWidgetView: NSView {
 
             barBg.leadingAnchor.constraint(equalTo: leadingAnchor),
             barBg.trailingAnchor.constraint(equalTo: trailingAnchor),
-            barBg.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight),
+            barBg.heightAnchor.constraint(equalToConstant: 4),
             barBg.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            barFill.leadingAnchor.constraint(equalTo: barBg.leadingAnchor),
-            barFill.topAnchor.constraint(equalTo: barBg.topAnchor),
-            barFill.bottomAnchor.constraint(equalTo: barBg.bottomAnchor),
-            wConstraint
+            coreBars.leadingAnchor.constraint(equalTo: barBg.leadingAnchor),
+            coreBars.trailingAnchor.constraint(equalTo: barBg.trailingAnchor),
+            coreBars.topAnchor.constraint(equalTo: barBg.topAnchor),
+            coreBars.bottomAnchor.constraint(equalTo: barBg.bottomAnchor)
         ])
+
+        allowedTouchTypes = [.direct]
+        let click = NSClickGestureRecognizer(target: self, action: #selector(onTap))
+        click.allowedTouchTypes = [.direct]
+        addGestureRecognizer(click)
     }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    @objc private func onTap() { onFanToggle?() }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private var lastCacheKey: String = ""
+    private var bottomSymbol: String = "fanblades.fill"
 
-    func update(cpuPercent: Double, cpuGHz: Double, cpuTempC: Double, powerWatts: Double, fanRPM: Int) {
-        let key = "\(Int(cpuPercent.rounded()))|\(Int((cpuGHz * 10).rounded()))|\(Int(cpuTempC.rounded()))|\(Int((powerWatts * 10).rounded()))|\(fanRPM)"
+    func update(cpuPercent: Double, cpuGHz: Double, cpuTempC: Double, powerWatts: Double, fanRPM: Int,
+                cpuSpeedLimit: Int, coreLoad: [Double], fanMode: Int) {
+        let coreKey = coreLoad.map { Int($0.rounded()) }.description
+        let key = "\(Int(cpuPercent.rounded()))|\(Int((cpuGHz * 10).rounded()))|\(Int(cpuTempC.rounded()))|\(Int((powerWatts * 10).rounded()))|\(fanRPM)|\(cpuSpeedLimit)|\(coreKey)|\(fanMode)"
         if key == lastCacheKey { return }
         lastCacheKey = key
 
@@ -627,13 +836,23 @@ private final class CpuFanWidgetView: NSView {
         let f = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
         let fBold = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
 
+        let throttled = cpuSpeedLimit < 100
+        let hot = cpuTempC >= 92
+        let warm = cpuTempC >= 85 && !hot
+        let tempColor: NSColor = hot ? TBTheme.crit : (warm ? TBTheme.orange : TBTheme.textPrimary)
+        let tempFont = hot ? fBold : f
+
         let top = NSMutableAttributedString(
             string: String(format: "%.0f%%", cpuPercent),
             attributes: [.font: fBold, .foregroundColor: color]
         )
         top.append(NSAttributedString(
-            string: String(format: " · %.1fG · %.0f°", cpuGHz, cpuTempC),
-            attributes: [.font: f, .foregroundColor: TBTheme.textPrimary]
+            string: String(format: " · %@%.1fG", throttled ? "↓" : "", cpuGHz),
+            attributes: [.font: f, .foregroundColor: throttled ? TBTheme.orange : TBTheme.textPrimary]
+        ))
+        top.append(NSAttributedString(
+            string: String(format: " · %.0f°", cpuTempC),
+            attributes: [.font: tempFont, .foregroundColor: tempColor]
         ))
         topLabel.attributedStringValue = top
 
@@ -643,66 +862,30 @@ private final class CpuFanWidgetView: NSView {
             bottomLabel.stringValue = "\(fanRPM) RPM"
         }
 
+        // Горячий ноут: вместо вентилятора показываем термометр, пока пользователь
+        // не начал искать, почему частота упала.
+        let symbol = cpuTempC >= 85 ? "thermometer.medium" : (fanMode == 0 ? "fanblades" : "fanblades.fill")
+        if symbol != bottomSymbol {
+            bottomSymbol = symbol
+            bottomIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
+        }
         let fanPct = min(100.0, max(0.0, Double(fanRPM) / 6500.0 * 100.0))
-        bottomIcon.contentTintColor = fanPct > 65 ? TBTheme.metricColor(for: fanPct) : TBTheme.textSecondary
-
-        barFill.layer?.backgroundColor = color.cgColor
-        let totalW = max(1, barBg.bounds.width)
-        fillWidthConstraint?.constant = totalW * CGFloat(max(0, min(100, cpuPercent)) / 100.0)
-    }
-}
-
-// MARK: - CPU Power Mode (MMIOShift)
-
-enum CPUPowerMode: String, CaseIterable {
-    case eco = "eco"
-    case max = "max"
-
-    init?(migratingRaw raw: String) {
-        switch raw {
-        case "eco", "stock": self = .eco
-        case "max", "balanced", "ultra": self = .max
-        default: return nil
+        if hot {
+            bottomIcon.contentTintColor = TBTheme.crit
+        } else if cpuTempC >= 85 {
+            bottomIcon.contentTintColor = TBTheme.orange
+        } else {
+            bottomIcon.contentTintColor = fanPct > 65 ? TBTheme.metricColor(for: fanPct) : TBTheme.textSecondary
         }
-    }
 
-    var shortTitle: String {
-        switch self {
-        case .eco: return "Эко"
-        case .max: return "Макс"
+        // Логические CPU идут парами (i, i+half) — сворачиваем к физическим ядрам.
+        var perCore = coreLoad
+        if coreLoad.count >= 2 {
+            let half = coreLoad.count / 2
+            perCore = (0..<half).map { max(coreLoad[$0], coreLoad[$0 + half]) }
         }
-    }
-
-    var shortPower: String {
-        switch self {
-        case .eco: return "8/12W"
-        case .max: return "Авто"
-        }
-    }
-
-    var turboLabel: String {
-        self == .eco ? "Turbo OFF" : "Термоконтроль"
-    }
-
-    var symbol: String {
-        switch self {
-        case .eco: return "leaf.fill"
-        case .max: return "bolt.fill"
-        }
-    }
-
-    var accent: NSColor {
-        switch self {
-        case .eco: return TBTheme.ok
-        case .max: return TBTheme.warn
-        }
-    }
-
-    var levelPercent: Double {
-        switch self {
-        case .eco: return 35
-        case .max: return 100
-        }
+        coreBars.update(loads: perCore, forceCrit: hot)
     }
 }
 
@@ -714,9 +897,10 @@ private final class HorizontalBatteryWidgetView: NSView {
     private let batTip = NSView()
     private let statusBar = NSView()
 
-    private var lastBatState: (Int, Bool) = (-1, false)
+    private var lastBatState: (Int, Bool, Int) = (-1, false, -1)
     private var batPercent: Int = 100
     private var batCharging: Bool = false
+    private var batTempC: Double = 0
 
     private var chargeColor: NSColor {
         batPercent <= 15 ? TBTheme.crit : (batPercent <= 30 ? TBTheme.warn : TBTheme.ok)
@@ -779,7 +963,7 @@ private final class HorizontalBatteryWidgetView: NSView {
         click.allowedTouchTypes = [.direct]
         addGestureRecognizer(click)
 
-        updateBattery(percent: 100, isCharging: false)
+        updateBattery(percent: 100, isCharging: false, tempC: 0)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -789,20 +973,28 @@ private final class HorizontalBatteryWidgetView: NSView {
         return bounds.contains(local) ? self : nil
     }
 
-    func updateBattery(percent: Int, isCharging: Bool) {
+    func updateBattery(percent: Int, isCharging: Bool, tempC: Double) {
         let clamped = max(0, min(100, percent))
-        if lastBatState.0 == clamped && lastBatState.1 == isCharging { return }
-        lastBatState = (clamped, isCharging)
+        let tempKey = Int(tempC.rounded())
+        if lastBatState.0 == clamped && lastBatState.1 == isCharging && lastBatState.2 == tempKey { return }
+        lastBatState = (clamped, isCharging, tempKey)
         batPercent = clamped
         batCharging = isCharging
+        batTempC = tempC
         percentLabel.stringValue = "\(clamped)%"
-        batBody.layer?.borderColor = chargeColor.withAlphaComponent(0.95).cgColor
-        batTip.layer?.backgroundColor = chargeColor.withAlphaComponent(0.95).cgColor
+        // Нагретая батарея деградирует даже при нормальном проценте заряда.
+        // Порог 40 C, а не 45: в покое этот ноут держит ~39 C, дальше уже износ.
+        let edgeColor = tempC > 40.0 ? TBTheme.orange : chargeColor
+        batBody.layer?.borderColor = edgeColor.withAlphaComponent(0.95).cgColor
+        batTip.layer?.backgroundColor = edgeColor.withAlphaComponent(0.95).cgColor
     }
 
     @objc private func onTap() {
         let sym = batCharging ? "battery.100.bolt" : "battery.100"
-        let text = batCharging ? "\(batPercent)% ⚡" : "\(batPercent)%"
+        var text = batCharging ? "\(batPercent)% ⚡" : "\(batPercent)%"
+        if batTempC > 0 {
+            text += String(format: " · %.0f°", batTempC)
+        }
         ScreenHUDController.shared.show(
             symbol: sym,
             value: Float(batPercent) / 100.0,
@@ -816,12 +1008,26 @@ private final class GpuScaleToggleWidgetView: NSView {
     private static let savedWKey = "atb_gpu_scale_saved_w"
     private static let savedHKey = "atb_gpu_scale_saved_h"
 
+    // Геометрия рычага: 2x — ручка откинута вправо, 1x — влево
+    private enum LeverMetrics {
+        static let armLength: CGFloat = 12.5
+        static let throwAngle: CGFloat = 0.34
+        static let knobSize: CGFloat = 8.0
+    }
+
     private let titleLabel = NSTextField(labelWithString: "2x")
     private let subLabel = NSTextField(labelWithString: "GPU")
-    private let trackView = NSView()
-    private let knobView = NSView()
+    private let leverAreaView = NSView()
     private let statusBar = NSView()
-    private var knobTopConstraint: NSLayoutConstraint?
+
+    // Слои рычага (рамки считаются вручную в layout())
+    private let slotLayer = CAShapeLayer()
+    private let ticksLayer = CAShapeLayer()
+    private let housingLayer = CAShapeLayer()
+    private let armLayer = CAShapeLayer()
+    private let pivotLayer = CAShapeLayer()
+    private let knobLayer = CAShapeLayer()
+    private var leverLayersBuilt = false
 
     private var isHiDPI: Bool = true
     private var lastIsHiDPI: Bool?
@@ -842,21 +1048,8 @@ private final class GpuScaleToggleWidgetView: NSView {
         subLabel.textColor = TBTheme.textMuted
         subLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        trackView.wantsLayer = true
-        trackView.layer?.backgroundColor = NSColor(white: 0.08, alpha: 1).cgColor
-        trackView.layer?.borderColor = TBTheme.textSecondary.withAlphaComponent(0.45).cgColor
-        trackView.layer?.borderWidth = 1.0
-        trackView.layer?.cornerRadius = 6.0
-        trackView.translatesAutoresizingMaskIntoConstraints = false
-
-        knobView.wantsLayer = true
-        knobView.layer?.backgroundColor = TBTheme.textPrimary.cgColor
-        knobView.layer?.cornerRadius = 4.25
-        knobView.layer?.shadowColor = NSColor.black.cgColor
-        knobView.layer?.shadowOpacity = 0.45
-        knobView.layer?.shadowRadius = 1.5
-        knobView.layer?.shadowOffset = NSSize(width: 0, height: -0.5)
-        knobView.translatesAutoresizingMaskIntoConstraints = false
+        leverAreaView.wantsLayer = true
+        leverAreaView.translatesAutoresizingMaskIntoConstraints = false
 
         statusBar.wantsLayer = true
         statusBar.isHidden = true
@@ -864,15 +1057,11 @@ private final class GpuScaleToggleWidgetView: NSView {
 
         addSubview(titleLabel)
         addSubview(subLabel)
-        addSubview(trackView)
-        trackView.addSubview(knobView)
+        addSubview(leverAreaView)
         addSubview(statusBar)
 
-        let ktc = knobView.topAnchor.constraint(equalTo: trackView.topAnchor, constant: 1.75)
-        self.knobTopConstraint = ktc
-
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             titleLabel.widthAnchor.constraint(equalToConstant: 18),
 
@@ -880,15 +1069,10 @@ private final class GpuScaleToggleWidgetView: NSView {
             subLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
             subLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: -1),
 
-            trackView.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 3),
-            trackView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-            trackView.widthAnchor.constraint(equalToConstant: 12),
-            trackView.heightAnchor.constraint(equalToConstant: 20),
-
-            knobView.centerXAnchor.constraint(equalTo: trackView.centerXAnchor),
-            knobView.widthAnchor.constraint(equalToConstant: 8.5),
-            knobView.heightAnchor.constraint(equalToConstant: 8.5),
-            ktc,
+            leverAreaView.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 2),
+            leverAreaView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
+            leverAreaView.widthAnchor.constraint(equalToConstant: 16),
+            leverAreaView.heightAnchor.constraint(equalToConstant: 22),
 
             statusBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -908,6 +1092,103 @@ private final class GpuScaleToggleWidgetView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         return bounds.contains(local) ? self : nil
+    }
+
+    override func layout() {
+        super.layout()
+        rebuildLeverGeometry()
+    }
+
+    private func rebuildLeverGeometry() {
+        let b = leverAreaView.bounds
+        guard let hostLayer = leverAreaView.layer, b.width > 0, b.height > 0 else { return }
+
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.setDisableActions(false) }
+
+        if !leverLayersBuilt {
+            leverLayersBuilt = true
+            for l in [slotLayer, ticksLayer, housingLayer, armLayer, pivotLayer, knobLayer] {
+                hostLayer.addSublayer(l)
+            }
+        }
+
+        let pivot = leverPivot(in: b)
+
+        // Основание рычага
+        let housingSize = CGSize(width: b.width - 2.0, height: 4.5)
+        housingLayer.frame = CGRect(x: (b.width - housingSize.width) / 2,
+                                    y: b.height - housingSize.height - 1.0,
+                                    width: housingSize.width, height: housingSize.height)
+        let housingPath = CGMutablePath()
+        housingPath.addRoundedRect(in: CGRect(origin: .zero, size: housingSize), cornerWidth: 2.0, cornerHeight: 2.0)
+        housingLayer.path = housingPath
+        housingLayer.fillColor = NSColor(white: 0.10, alpha: 1).cgColor
+        housingLayer.strokeColor = TBTheme.textSecondary.withAlphaComponent(0.45).cgColor
+        housingLayer.lineWidth = 0.75
+
+        // Ось-болт (поверх основания рычага)
+        pivotLayer.frame = CGRect(x: pivot.x - 1.9, y: pivot.y - 1.9, width: 3.8, height: 3.8)
+        let pivotPath = CGMutablePath()
+        pivotPath.addEllipse(in: CGRect(origin: .zero, size: pivotLayer.frame.size))
+        pivotLayer.path = pivotPath
+        pivotLayer.fillColor = NSColor(white: 0.30, alpha: 1).cgColor
+        pivotLayer.strokeColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        pivotLayer.lineWidth = 0.75
+
+        // Квадрант: дуга хода рычага
+        let slotPath = CGMutablePath()
+        let steps = 18
+        for i in 0...steps {
+            let t = -LeverMetrics.throwAngle + 2 * LeverMetrics.throwAngle * CGFloat(i) / CGFloat(steps)
+            let p = leverTipPoint(pivot: pivot, angle: t, radius: LeverMetrics.armLength)
+            if i == 0 { slotPath.move(to: p) } else { slotPath.addLine(to: p) }
+        }
+        slotLayer.frame = CGRect(origin: .zero, size: b.size)
+        slotLayer.path = slotPath
+        slotLayer.fillColor = NSColor.clear.cgColor
+        slotLayer.lineCap = .round
+        slotLayer.lineWidth = 1.25
+
+        // Упоры на краях хода
+        let ticksPath = CGMutablePath()
+        for side in [-1.0, 1.0] {
+            let dir = CGPoint(x: sin(LeverMetrics.throwAngle * CGFloat(side)),
+                              y: -cos(LeverMetrics.throwAngle * CGFloat(side)))
+            ticksPath.move(to: CGPoint(x: pivot.x + dir.x * (LeverMetrics.armLength - 2.0),
+                                       y: pivot.y + dir.y * (LeverMetrics.armLength - 2.0)))
+            ticksPath.addLine(to: CGPoint(x: pivot.x + dir.x * (LeverMetrics.armLength + 2.0),
+                                          y: pivot.y + dir.y * (LeverMetrics.armLength + 2.0)))
+        }
+        ticksLayer.frame = CGRect(origin: .zero, size: b.size)
+        ticksLayer.path = ticksPath
+        ticksLayer.fillColor = NSColor.clear.cgColor
+        ticksLayer.lineCap = .round
+        ticksLayer.lineWidth = 1.25
+
+        // Рычаг и шар на конце
+        armLayer.frame = CGRect(origin: .zero, size: b.size)
+        armLayer.lineCap = .round
+        armLayer.lineWidth = 3.0
+
+        knobLayer.bounds = CGRect(x: 0, y: 0, width: LeverMetrics.knobSize, height: LeverMetrics.knobSize)
+        let knobPath = CGMutablePath()
+        knobPath.addEllipse(in: CGRect(origin: .zero, size: knobLayer.bounds.size))
+        knobLayer.path = knobPath
+        knobLayer.shadowColor = NSColor.black.cgColor
+        knobLayer.shadowOpacity = 0.45
+        knobLayer.shadowRadius = 1.5
+        knobLayer.shadowOffset = CGSize(width: 0, height: -0.5)
+
+        applyLeverState()
+    }
+
+    private func leverPivot(in bounds: CGRect) -> CGPoint {
+        CGPoint(x: bounds.width / 2, y: bounds.height - 4.5)
+    }
+
+    private func leverTipPoint(pivot: CGPoint, angle: CGFloat, radius: CGFloat) -> CGPoint {
+        CGPoint(x: pivot.x + sin(angle) * radius, y: pivot.y - cos(angle) * radius)
     }
 
     private func targetDisplayID() -> CGDirectDisplayID {
@@ -932,27 +1213,44 @@ private final class GpuScaleToggleWidgetView: NSView {
     }
 
     private func renderState(animated: Bool) {
-        let topOffset: CGFloat = isHiDPI ? 1.75 : 9.75
         let applyVisuals = {
-            self.knobTopConstraint?.constant = topOffset
+            self.applyLeverState()
             self.titleLabel.stringValue = self.isHiDPI ? "2x" : "1x"
             self.titleLabel.textColor = self.isHiDPI ? TBTheme.textPrimary : TBTheme.ok
             self.subLabel.textColor = self.isHiDPI ? TBTheme.textMuted : TBTheme.ok.withAlphaComponent(0.75)
-            self.trackView.layer?.backgroundColor = (self.isHiDPI ? NSColor(white: 0.08, alpha: 1) : TBTheme.ok.withAlphaComponent(0.22)).cgColor
-            self.trackView.layer?.borderColor = (self.isHiDPI ? TBTheme.textSecondary.withAlphaComponent(0.45) : TBTheme.ok.withAlphaComponent(0.65)).cgColor
-            self.knobView.layer?.backgroundColor = (self.isHiDPI ? TBTheme.textPrimary : TBTheme.ok).cgColor
             self.statusBar.layer?.backgroundColor = (self.isHiDPI ? TBTheme.hairline : TBTheme.ok).cgColor
-            self.layoutSubtreeIfNeeded()
         }
         if animated {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                ctx.allowsImplicitAnimation = true
-                applyVisuals()
-            }
-        } else {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.14)
             applyVisuals()
+            CATransaction.commit()
+        } else {
+            CATransaction.setDisableActions(true)
+            applyVisuals()
+            CATransaction.setDisableActions(false)
         }
+    }
+
+    private func applyLeverState() {
+        let b = leverAreaView.bounds
+        guard b.width > 0, b.height > 0 else { return }
+        let pivot = leverPivot(in: b)
+        let angle: CGFloat = isHiDPI ? LeverMetrics.throwAngle : -LeverMetrics.throwAngle
+        let tip = leverTipPoint(pivot: pivot, angle: angle, radius: LeverMetrics.armLength)
+
+        let armPath = CGMutablePath()
+        armPath.move(to: CGPoint(x: pivot.x, y: pivot.y - 1.0))
+        armPath.addLine(to: tip)
+
+        let steel = TBTheme.textSecondary
+        let ok = TBTheme.ok
+        armLayer.path = armPath
+        knobLayer.position = tip
+        slotLayer.strokeColor = (isHiDPI ? steel.withAlphaComponent(0.30) : ok.withAlphaComponent(0.45)).cgColor
+        ticksLayer.strokeColor = (isHiDPI ? steel.withAlphaComponent(0.50) : ok.withAlphaComponent(0.70)).cgColor
+        armLayer.strokeColor = (isHiDPI ? steel : ok.withAlphaComponent(0.85)).cgColor
+        knobLayer.fillColor = (isHiDPI ? TBTheme.textPrimary : ok).cgColor
     }
 
     @objc private func onTap() {
@@ -1011,171 +1309,6 @@ private final class GpuScaleToggleWidgetView: NSView {
             }
         }
     }
-}
-
-private final class CpuPowerProfileWidgetView: NSView {
-    private let powerMode = PowerModeController.shared
-    private let iconView = NSImageView()
-    private let topLabel = NSTextField(labelWithString: "Питание")
-    private let bottomLabel = NSTextField(labelWithString: "Проверка…")
-    private let barBg = NSView()
-    private let barFill = NSView()
-    private var fillWidthConstraint: NSLayoutConstraint?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        TBTheme.styleSegment(self)
-        allowedTouchTypes = [.direct]
-
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        topLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
-        topLabel.textColor = TBTheme.textPrimary
-        topLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        bottomLabel.font = .monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
-        bottomLabel.textColor = TBTheme.textSecondary
-        bottomLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        barBg.wantsLayer = true
-        barBg.layer?.backgroundColor = TBTheme.hairline.cgColor
-        barBg.translatesAutoresizingMaskIntoConstraints = false
-
-        barFill.wantsLayer = true
-        barFill.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(iconView)
-        addSubview(topLabel)
-        addSubview(bottomLabel)
-        addSubview(barBg)
-        barBg.addSubview(barFill)
-
-        let wc = barFill.widthAnchor.constraint(equalToConstant: 0)
-        self.fillWidthConstraint = wc
-
-        NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            iconView.centerYAnchor.constraint(equalTo: topLabel.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 10),
-            iconView.heightAnchor.constraint(equalToConstant: 10),
-
-            topLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            topLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 4),
-            topLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
-
-            bottomLabel.topAnchor.constraint(equalTo: topLabel.bottomAnchor, constant: 1),
-            bottomLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
-            bottomLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
-            bottomLabel.bottomAnchor.constraint(equalTo: barBg.topAnchor, constant: -2),
-
-            barBg.leadingAnchor.constraint(equalTo: leadingAnchor),
-            barBg.trailingAnchor.constraint(equalTo: trailingAnchor),
-            barBg.heightAnchor.constraint(equalToConstant: TBTheme.bottomBarHeight),
-            barBg.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            barFill.leadingAnchor.constraint(equalTo: barBg.leadingAnchor),
-            barFill.topAnchor.constraint(equalTo: barBg.topAnchor),
-            barFill.bottomAnchor.constraint(equalTo: barBg.bottomAnchor),
-            wc
-        ])
-
-        let click = NSClickGestureRecognizer(target: self, action: #selector(onTap))
-        click.allowedTouchTypes = [.direct]
-        addGestureRecognizer(click)
-
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(powerModeChanged), name: PowerModeController.didChange, object: nil
-        )
-        renderMode()
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        return bounds.contains(local) ? self : nil
-    }
-
-    override func layout() {
-        super.layout()
-        updateBarWidth()
-    }
-
-    private func updateBarWidth() {
-        let totalW = max(1, barBg.bounds.width)
-        fillWidthConstraint?.constant = totalW * CGFloat((powerMode.state.mode?.levelPercent ?? 0) / 100)
-    }
-
-    private func renderMode() {
-        let state = powerMode.state
-        let mode = state.mode
-        let accent = mode?.accent ?? TBTheme.textSecondary
-        let symbol = powerMode.isBusy ? "arrow.triangle.2.circlepath" : (mode?.symbol ?? "power")
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
-        iconView.contentTintColor = accent
-
-        topLabel.stringValue = mode.map { state.hasHardwareLimits ? "\($0.shortTitle) · \($0.shortPower)" : $0.shortTitle }
-            ?? "Питание"
-        topLabel.textColor = accent
-        if powerMode.isBusy {
-            bottomLabel.stringValue = "Проверка…"
-        } else if state.outcome == "partial" {
-            bottomLabel.stringValue = "Применено частично"
-        } else if let mode {
-            bottomLabel.stringValue = state.hasHardwareLimits ? mode.turboLabel :
-                (mode == .eco ? "Экономия вкл." : "Экономия выкл.")
-        } else {
-            bottomLabel.stringValue = state.message
-        }
-        let preference = powerMode.preferredMode.map { "Последний выбор — \($0.shortTitle)" }
-        toolTip = [state.outcome == "ok" && mode != nil ? nil : state.message, preference]
-            .compactMap { $0 }.joined(separator: "\n")
-        barFill.layer?.backgroundColor = accent.cgColor
-        updateBarWidth()
-    }
-
-    @objc private func onTap() {
-        powerMode.toggle()
-    }
-
-    @objc private func powerModeChanged() {
-        renderMode()
-        if let message = powerMode.operationMessage {
-            let state = powerMode.state
-            if state.reason == "setup" {
-                showPowerModeSetup()
-                return
-            }
-            let success = state.outcome == "ok"
-            ScreenHUDController.shared.show(
-                symbol: success ? (state.mode?.symbol ?? "checkmark") : "exclamationmark.triangle",
-                value: success ? Float((state.mode?.levelPercent ?? 0) / 100) : 0,
-                text: message,
-                accent: success ? (state.mode?.accent ?? TBTheme.ok) : TBTheme.crit
-            )
-        }
-    }
-
-    private func showPowerModeSetup() {
-        let alert = NSAlert()
-        alert.messageText = "Настроить Power Mode?"
-        alert.informativeText = "Для переключения профилей нужно один раз установить помощник. Terminal может запросить пароль администратора macOS."
-        alert.addButton(withTitle: "Открыть Terminal")
-        alert.addButton(withTitle: "Отмена")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard let setup = Bundle.main.url(forResource: "configure", withExtension: "command", subdirectory: "PowerMode"),
-              NSWorkspace.shared.open(setup) else {
-            let error = NSAlert()
-            error.messageText = "Не удалось открыть настройку Power Mode"
-            error.informativeText = "Проверьте, что приложение собрано со скриптом настройки Power Mode."
-            error.runModal()
-            return
-        }
-    }
-
 }
 
 // MARK: - Compact Storage + RAM Widget (Top: Disk, Bottom: RAM)
@@ -1269,8 +1402,8 @@ private final class StorageRamWidgetView: NSView {
 
     private var lastCacheKey: String = ""
 
-    func update(diskUsedGB: Double, diskTotalGB: Double, ramUsedGB: Double, ramTotalGB: Double, ramPercent: Double) {
-        let key = "\(Int(diskUsedGB.rounded()))|\(Int((ramUsedGB * 10).rounded()))|\(Int(ramPercent.rounded()))"
+    func update(diskUsedGB: Double, diskTotalGB: Double, ramUsedGB: Double, ramTotalGB: Double, ramPercent: Double, swapUsedGB: Double, compressedGB: Double) {
+        let key = "\(Int(diskUsedGB.rounded()))|\(Int((ramUsedGB * 10).rounded()))|\(Int(ramPercent.rounded()))|\(Int((swapUsedGB * 10).rounded()))|\(Int((compressedGB * 10).rounded()))"
         if key == lastCacheKey { return }
         lastCacheKey = key
 
@@ -1297,6 +1430,20 @@ private final class StorageRamWidgetView: NSView {
             string: String(format: "%.0f%%", ramPercent),
             attributes: [.font: fBold, .foregroundColor: ramColor]
         ))
+        if swapUsedGB >= 0.1 {
+            let swapColor = swapUsedGB >= 3.0 ? TBTheme.crit
+                : (swapUsedGB >= 1.0 ? TBTheme.orange : TBTheme.textSecondary)
+            bottom.append(NSAttributedString(
+                string: String(format: " · S%.1f", swapUsedGB),
+                attributes: [.font: f, .foregroundColor: swapColor]
+            ))
+        }
+        if compressedGB >= 0.5 {
+            bottom.append(NSAttributedString(
+                string: String(format: " · Z%.1f", compressedGB),
+                attributes: [.font: f, .foregroundColor: TBTheme.textSecondary]
+            ))
+        }
         bottomLabel.attributedStringValue = bottom
 
         barFill.layer?.backgroundColor = ramColor.cgColor
@@ -1834,6 +1981,7 @@ private final class ScreenHUDController {
     private var panel: NSPanel?
     private let iconView = NSImageView()
     private let pctLabel = NSTextField(labelWithString: "50%")
+    private let detailLabel = NSTextField(labelWithString: "")
     private let barBg = NSView()
     private let barFill = NSView()
     private var fillWidthConstraint: NSLayoutConstraint?
@@ -1842,7 +1990,7 @@ private final class ScreenHUDController {
     private func ensurePanel() -> NSPanel {
         if let p = panel { return p }
         let w: CGFloat = 180
-        let h: CGFloat = 140
+        let h: CGFloat = 158
         let p = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: w, height: h),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -1882,12 +2030,21 @@ private final class ScreenHUDController {
         barFill.layer?.cornerRadius = 3
         barFill.translatesAutoresizingMaskIntoConstraints = false
 
+        detailLabel.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
+        detailLabel.textColor = TBTheme.textSecondary
+        detailLabel.alignment = .center
+        detailLabel.maximumNumberOfLines = 2
+        detailLabel.lineBreakMode = .byWordWrapping
+        detailLabel.isHidden = true
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+
         root.addSubview(iconView)
         root.addSubview(pctLabel)
+        root.addSubview(detailLabel)
         root.addSubview(barBg)
         barBg.addSubview(barFill)
 
-        let wc = barFill.widthAnchor.constraint(equalToConstant: 0)
+        let wc = barFill.widthAnchor.constraint(equalTo: barBg.widthAnchor, multiplier: 0.001)
         self.fillWidthConstraint = wc
 
         NSLayoutConstraint.activate([
@@ -1899,6 +2056,10 @@ private final class ScreenHUDController {
             pctLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 8),
             pctLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             pctLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+
+            detailLabel.topAnchor.constraint(equalTo: pctLabel.bottomAnchor, constant: 4),
+            detailLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            detailLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
 
             barBg.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             barBg.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
@@ -1916,7 +2077,8 @@ private final class ScreenHUDController {
         return p
     }
 
-    func show(symbol: String, value: Float, text: String, accent: NSColor) {
+    func show(symbol: String, value: Float, text: String, accent: NSColor,
+              detail: String? = nil, duration: TimeInterval = 0.9) {
         let p = ensurePanel()
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let sf = screen.visibleFrame
@@ -1931,8 +2093,18 @@ private final class ScreenHUDController {
         iconView.contentTintColor = accent
         pctLabel.stringValue = text
         pctLabel.textColor = TBTheme.textPrimary
+        detailLabel.stringValue = detail ?? ""
+        detailLabel.isHidden = (detail == nil)
         barFill.layer?.backgroundColor = accent.cgColor
-        fillWidthConstraint?.constant = 140.0 * CGFloat(clamped)
+        // Ширина привязана к треку, а не к зашитым 140 pt: иначе на 100 %
+        // полоска недотягивает до края, если трек оказался другого размера.
+        if let old = fillWidthConstraint {
+            barBg.removeConstraint(old)
+        }
+        let width = barFill.widthAnchor.constraint(equalTo: barBg.widthAnchor,
+                                                   multiplier: max(0.001, CGFloat(clamped)))
+        width.isActive = true
+        fillWidthConstraint = width
 
         p.alphaValue = 1.0
         p.orderFrontRegardless()
@@ -1956,6 +2128,7 @@ private final class TouchScrubButtonView: NSView {
     private var hudSymbolForState: (Float, Bool) -> String = { _, _ in "circle" }
     private var tintForState: (Float, Bool) -> NSColor = { _, _ in TBTheme.textPrimary }
     private var offText: String = "OFF"
+    private var valueText: (Float) -> String = { "\(Int(($0 * 100).rounded()))%" }
     private var scrubDistance: CGFloat = 69.0
     private var onTapAction: (() -> Void)?
 
@@ -2012,6 +2185,7 @@ private final class TouchScrubButtonView: NSView {
         tintForState: @escaping (Float, Bool) -> NSColor,
         offText: String,
         scrubDistance: CGFloat = 69.0,
+        valueText: ((Float) -> String)? = nil,
         onTap: @escaping () -> Void
     ) {
         self.getValue = getValue
@@ -2022,6 +2196,7 @@ private final class TouchScrubButtonView: NSView {
         self.tintForState = tintForState
         self.offText = offText
         self.scrubDistance = scrubDistance
+        if let valueText = valueText { self.valueText = valueText }
         self.onTapAction = onTap
         update()
     }
@@ -2058,11 +2233,10 @@ private final class TouchScrubButtonView: NSView {
 
     private func showHUD(for val: Float) {
         let off = isMutedOrOff()
-        let pct = Int((val * 100).rounded())
         ScreenHUDController.shared.show(
             symbol: hudSymbolForState(val, off),
             value: off ? 0 : val,
-            text: off ? offText : "\(pct)%",
+            text: off ? offText : valueText(val),
             accent: tintForState(val, off)
         )
     }
@@ -2072,9 +2246,8 @@ private final class TouchScrubButtonView: NSView {
     func update() {
         let val = getValue()
         let off = isMutedOrOff()
-        let pct = Int((val * 100).rounded())
         let sym = symbolForState(val, off)
-        let text = off ? offText : "\(pct)%"
+        let text = off ? offText : valueText(val)
         let key = "\(sym)|\(text)|\(off)"
         if key == lastRenderedKey { return }
         lastRenderedKey = key
@@ -2763,9 +2936,6 @@ private final class PowerMenuController {
             p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
             p.arguments = ["-e", "tell application \"System Events\" to restart"]
             try? p.run()
-        },
-        GraphiteMenuItem(title: "Восстановить настройки питания", symbol: "arrow.uturn.backward", accent: nil, isActive: false) {
-            PowerModeController.shared.restore()
         },
         GraphiteMenuItem(title: "Выключить", symbol: "power", accent: TBTheme.crit, isActive: false) {
             let p = Process()

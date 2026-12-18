@@ -254,34 +254,93 @@ static BOOL ATBReadSMCKey(const char *keyStr, double *outVal) {
         uint16_t raw = ((uint16_t)output.bytes[0] << 8) | output.bytes[1];
         *outVal = (double)raw / 4.0;
         return YES;
+    } else if (dataType == ATBFourCC("ui8 ") && dataSize >= 1) {
+        *outVal = (double)output.bytes[0];
+        return YES;
+    } else if (dataType == ATBFourCC("ui16") && dataSize >= 2) {
+        *outVal = (double)(((uint16_t)output.bytes[0] << 8) | output.bytes[1]);
+        return YES;
+    } else if (dataType == ATBFourCC("ui32") && dataSize >= 4) {
+        uint32_t raw = ((uint32_t)output.bytes[0] << 24) | ((uint32_t)output.bytes[1] << 16) |
+                       ((uint32_t)output.bytes[2] << 8) | output.bytes[3];
+        *outVal = (double)raw;
+        return YES;
+    } else if (dataType == ATBFourCC("sp87") && dataSize >= 2) {
+        int16_t raw = ((int16_t)output.bytes[0] << 8) | output.bytes[1];
+        *outVal = (double)raw / 128.0;
+        return YES;
     }
     return NO;
+}
+
+// Универсальный читатель: -1, если ключ недоступен или не распознан тип.
+double ATBReadSMCValue(const char *key) {
+    double val = 0;
+    if (ATBReadSMCKey(key, &val) && isfinite(val)) return val;
+    return -1.0;
 }
 
 BOOL ATBReadThermalCPUTemp(double *temperature) {
     // These keys were observed on the only model supported by the hardware
     // backend. A missing key is an error, not permission to use a cooler one.
-    const char *keys[] = {"TCXC", "TC0E", "TC0F", "TC1C", "TC2C"};
     if (!temperature) return NO;
-    double maximum = 0;
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
-        double value = 0;
-        if (!ATBReadSMCKey(keys[i], &value) || !isfinite(value) || value <= 10 || value >= 120) return NO;
-        maximum = fmax(maximum, value);
-    }
-    *temperature = maximum;
+    double value = ATBReadCPUTemp();
+    if (value <= 0) return NO;
+    *temperature = value;
     return YES;
 }
 
+static const char *ATBCPUTempKeys[] = {"TCXC", "TC0P", "TC0D", "TC0E", "TC0F", "TC0H",
+                                       "TC1C", "TC2C", "TC3C", "TC4C"};
+
+// Hottest valid CPU sensor. The first parseable key is not the die temperature:
+// on MacBookPro16,3 TCXC reads several degrees cooler than the die sensor.
 double ATBReadCPUTemp(void) {
-    const char *keys[] = {"TCXC", "TC0E", "TC0P", "TC0D", "TC0F", "TC0H", "TC1C", "TC2C"};
-    for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
+    double maximum = 0;
+    for (size_t i = 0; i < sizeof(ATBCPUTempKeys)/sizeof(ATBCPUTempKeys[0]); i++) {
         double val = 0;
-        if (ATBReadSMCKey(keys[i], &val) && val > 10.0 && val < 120.0) {
-            return val;
+        if (ATBReadSMCKey(ATBCPUTempKeys[i], &val) && isfinite(val) && val > 10.0 && val < 120.0) {
+            if (val > maximum) maximum = val;
         }
     }
-    return 0.0;
+    return maximum;
+}
+
+static const char *ATBBatteryTempKeys[] = {"TB0T", "TB1T", "TB2T"};
+
+double ATBReadBatteryTemp(void) {
+    // T2 battery sensors; hottest cell package wins. Values above 80 C are
+    // treated as a broken read, same policy as ATBReadCPUTemp.
+    double maximum = 0;
+    for (size_t i = 0; i < sizeof(ATBBatteryTempKeys)/sizeof(ATBBatteryTempKeys[0]); i++) {
+        double val = 0;
+        if (ATBReadSMCKey(ATBBatteryTempKeys[i], &val) && isfinite(val) && val > 0.0 && val < 80.0) {
+            if (val > maximum) maximum = val;
+        }
+    }
+    return maximum;
+}
+
+void ATBPrintCPUTemps(void) {
+    for (size_t i = 0; i < sizeof(ATBCPUTempKeys)/sizeof(ATBCPUTempKeys[0]); i++) {
+        double val = 0;
+        if (ATBReadSMCKey(ATBCPUTempKeys[i], &val) && isfinite(val) && val > 10.0 && val < 120.0) {
+            printf("%s = %.2f C\n", ATBCPUTempKeys[i], val);
+        } else {
+            printf("%s = n/a\n", ATBCPUTempKeys[i]);
+        }
+    }
+    printf("CPU max = %.2f C\n", ATBReadCPUTemp());
+    for (size_t i = 0; i < sizeof(ATBBatteryTempKeys)/sizeof(ATBBatteryTempKeys[0]); i++) {
+        double val = 0;
+        if (ATBReadSMCKey(ATBBatteryTempKeys[i], &val) && isfinite(val) && val > 0.0 && val < 80.0) {
+            printf("%s = %.2f C\n", ATBBatteryTempKeys[i], val);
+        } else {
+            printf("%s = n/a\n", ATBBatteryTempKeys[i]);
+        }
+    }
+    printf("BAT max = %.2f C\n", ATBReadBatteryTemp());
+    fflush(stdout);
 }
 
 int ATBReadFanRPM(void) {
@@ -290,6 +349,36 @@ int ATBReadFanRPM(void) {
         return (int)llround(val);
     }
     return 0;
+}
+
+// Диагностика без тачбара: печатает состояние вентилятора и нормализованное
+// значение, ровно как его видит модуль.
+void ATBPrintFanState(void) {
+    double ac = ATBReadSMCValue("F0Ac");
+    double mn = ATBReadSMCValue("F0Mn");
+    double mx = ATBReadSMCValue("F0Mx");
+    double tg = ATBReadSMCValue("F0Tg");
+    int mode = ATBReadFanMode();
+    double source = (mode == 1 && tg > 0) ? tg : ac;
+    double norm = (mx > mn) ? (source - mn) / (mx - mn) : 1.0;
+    if (norm < 0) norm = 0;
+    if (norm > 1) norm = 1;
+    printf("actual=%.0f min=%.0f max=%.0f target=%.0f mode=%d  value=%.0f%%\n",
+           ac, mn, mx, tg, mode, norm * 100.0);
+    fflush(stdout);
+}
+
+// 1 = обороты навязаны (fanctl max), 0 = штатная кривая macOS, -1 = ключ недоступен.
+int ATBReadFanMode(void) {
+    double val = 0;
+    if (!ATBReadSMCKey("F0Md", &val)) return -1;
+    return val > 0.5 ? 1 : 0;
+}
+
+double ATBReadFanTargetRPM(void) {
+    double val = 0;
+    if (ATBReadSMCKey("F0Tg", &val)) return val;
+    return 0.0;
 }
 
 double ATBReadSystemPowerWatts(void) {

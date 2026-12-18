@@ -19,8 +19,14 @@ void ATBSetKeyboardBrightness(float brightness);
 
 // MARK: - AppleSMC (Temperature & Fan)
 double ATBReadCPUTemp(void);
+void ATBPrintCPUTemps(void);
 BOOL ATBReadThermalCPUTemp(double *temperature);
 int ATBReadFanRPM(void);
+int ATBReadFanMode(void);
+double ATBReadFanTargetRPM(void);
+double ATBReadBatteryTemp(void);
+double ATBReadSMCValue(const char *key);
+void ATBPrintFanState(void);
 double ATBReadSystemPowerWatts(void);
 
 NS_ASSUME_NONNULL_END

@@ -19,6 +19,20 @@ struct SystemTelemetry {
     var diskUsedGB: Double = 0
     var diskTotalGB: Double = 0
     var powerWatts: Double = 0
+    var swapUsedGB: Double = 0
+    var swapTotalGB: Double = 0
+    var compressedGB: Double = 0
+    var cpuSpeedLimit: Int = 100
+    var batteryTempC: Double = 0
+    var coreLoad: [Double] = []
+    var fanMode: Int = -1
+    var fanTargetRpm: Double = 0
+    var cpuPackageW: Double = 0
+    var cpuGpuW: Double = 0
+    var cpuLimitW: Double = 0
+    var systemW: Double = 0
+    var adapterW: Double = 0
+    var batteryW: Double = 0
 }
 
 final class TelemetryMonitor {
@@ -38,6 +52,9 @@ final class TelemetryMonitor {
     private var cachedDisk: (freeGB: Double, usedGB: Double, totalGB: Double) = (0, 0, 0)
     private var cachedBatTime: Date?
     private var cachedBat: (percent: Int, charging: Bool, pluggedIn: Bool) = (100, false, false)
+    private var cachedSlowTime: Date?
+    private var cachedSlow: (speedLimit: Int, batteryTempC: Double) = (100, 0)
+    private var prevTicks: [(user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)] = []
 
     func sample() -> SystemTelemetry {
         var t = SystemTelemetry()
@@ -48,7 +65,24 @@ final class TelemetryMonitor {
         t.ramUsedGB = ram.usedGB
         t.ramTotalGB = ram.totalGB
         t.ramPercent = ram.percent
+        t.compressedGB = ram.compressedGB
         t.fanRPM = Int(ATBReadFanRPM())
+        t.coreLoad = readCoreLoad()
+        t.fanMode = Int(ATBReadFanMode())
+        t.fanTargetRpm = ATBReadFanTargetRPM()
+        // Шины питания SMC: PCPT/PCPG — пакет и встройка CPU, PSTR — вся система,
+        // ACPW — потолок адаптера, батарея = B0AV * B0AP.
+        t.cpuPackageW = max(0, ATBReadSMCValue("PCPT"))
+        t.cpuGpuW = max(0, ATBReadSMCValue("PCPG"))
+        t.cpuLimitW = max(0, ATBReadSMCValue("CPPL"))
+        t.systemW = max(0, ATBReadSMCValue("PSTR"))
+        let adapterMw = ATBReadSMCValue("ACPW")
+        t.adapterW = adapterMw > 0 ? adapterMw / 1000.0 : 0
+        let battVolts = ATBReadSMCValue("B0AV")
+        let battAmps = ATBReadSMCValue("B0AP")
+        if battVolts > 0 && battAmps >= 0 {
+            t.batteryW = (battVolts / 1000.0) * battAmps
+        }
 
         let now = Date()
         if let lastBat = cachedBatTime, now.timeIntervalSince(lastBat) < 5.0 {
@@ -62,6 +96,19 @@ final class TelemetryMonitor {
             t.batteryPercent = bat.percent
             t.isCharging = bat.charging
             t.isPluggedIn = bat.pluggedIn
+        }
+
+        let swap = readSwap()
+        t.swapUsedGB = swap.usedGB
+        t.swapTotalGB = swap.totalGB
+        if let lastSlow = cachedSlowTime, now.timeIntervalSince(lastSlow) < 5.0 {
+            t.cpuSpeedLimit = cachedSlow.speedLimit
+            t.batteryTempC = cachedSlow.batteryTempC
+        } else {
+            cachedSlow = (readSpeedLimit(), ATBReadBatteryTemp())
+            cachedSlowTime = now
+            t.cpuSpeedLimit = cachedSlow.speedLimit
+            t.batteryTempC = cachedSlow.batteryTempC
         }
 
         if let lastDisk = cachedDiskTime, now.timeIntervalSince(lastDisk) < 15.0 {
@@ -144,7 +191,7 @@ final class TelemetryMonitor {
         return 0
     }
 
-    private func readRAM() -> (usedGB: Double, totalGB: Double, percent: Double) {
+    private func readRAM() -> (usedGB: Double, totalGB: Double, percent: Double, compressedGB: Double) {
         let totalBytes = ProcessInfo.processInfo.physicalMemory
         let totalGB = Double(totalBytes) / 1_073_741_824.0
 
@@ -156,7 +203,7 @@ final class TelemetryMonitor {
             }
         }
         guard result == KERN_SUCCESS else {
-            return (0, totalGB, 0)
+            return (0, totalGB, 0, 0)
         }
 
         let pageSize = UInt64(vm_kernel_page_size)
@@ -166,7 +213,84 @@ final class TelemetryMonitor {
         let usedBytes = active + wired + compressed
         let usedGB = Double(usedBytes) / 1_073_741_824.0
         let percent = totalBytes > 0 ? (Double(usedBytes) / Double(totalBytes)) * 100.0 : 0
-        return (usedGB, totalGB, percent)
+        let compressedGB = Double(compressed) / 1_073_741_824.0
+        return (usedGB, totalGB, percent, compressedGB)
+    }
+
+    // Нагрузка по логическим CPU: host_processor_info отдаёт тики состояний,
+    // проценты считаем как дельту между опросами.
+    private func readCoreLoad() -> [Double] {
+        var cpuCount = natural_t(0)
+        var infoArray: processor_info_array_t?
+        var infoCount = mach_msg_type_number_t(0)
+
+        let result = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO,
+                                         &cpuCount, &infoArray, &infoCount)
+        guard result == KERN_SUCCESS, let info = infoArray else { return [] }
+        defer {
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info),
+                          vm_size_t(infoCount) * vm_size_t(MemoryLayout<integer_t>.stride))
+        }
+
+        let count = Int(cpuCount)
+        let states = 4 // CPU_STATE_USER, _SYSTEM, _IDLE, _NICE
+        if prevTicks.count != count {
+            prevTicks = Array(repeating: (0, 0, 0, 0), count: count)
+        }
+
+        var loads: [Double] = []
+        loads.reserveCapacity(count)
+        for i in 0..<count {
+            let base = i * states
+            let user = UInt32(bitPattern: info[base])
+            let system = UInt32(bitPattern: info[base + 1])
+            let idle = UInt32(bitPattern: info[base + 2])
+            let nice = UInt32(bitPattern: info[base + 3])
+            let prev = prevTicks[i]
+            let busy = Double((user &- prev.user) + (system &- prev.system) + (nice &- prev.nice))
+            let total = busy + Double(idle &- prev.idle)
+            prevTicks[i] = (user, system, idle, nice)
+            loads.append(total > 0 ? min(100.0, max(0.0, busy / total * 100.0)) : 0)
+        }
+        return loads
+    }
+
+    private struct XswUsage {
+        var xsu_total: UInt64 = 0
+        var xsu_used: UInt64 = 0
+        var xsu_flags: UInt64 = 0
+    }
+
+    private func readSwap() -> (usedGB: Double, totalGB: Double) {
+        var size = 0
+        guard sysctlbyname("vm.swapusage", nil, &size, nil, 0) == 0,
+              size >= MemoryLayout<XswUsage>.stride else { return (0, 0) }
+        var usage = XswUsage()
+        size = MemoryLayout<XswUsage>.stride
+        guard sysctlbyname("vm.swapusage", &usage, &size, nil, 0) == 0 else { return (0, 0) }
+        let total = Double(usage.xsu_total) / 1_073_741_824.0
+        let used = Double(usage.xsu_used) / 1_073_741_824.0
+        return (used, total)
+    }
+
+    private func readSpeedLimit() -> Int {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        task.arguments = ["-g", "therm"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = Pipe()
+        do { try task.run() } catch { return 100 }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8) else { return 100 }
+        for line in text.split(separator: "\n") where line.contains("CPU_Speed_Limit") {
+            let tail = line.split(separator: "=").last ?? ""
+            if let value = Int(tail.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return max(0, min(100, value))
+            }
+        }
+        return 100
     }
 
     private func readBattery() -> (percent: Int, charging: Bool, pluggedIn: Bool) {

@@ -25,7 +25,6 @@ swiftc -O -sdk "$SDK_PATH" \
     Sources/AwesomeTouchBar/Telemetry.swift \
     Sources/AwesomeTouchBar/SystemAudio.swift \
     Sources/AwesomeTouchBar/TouchBarController.swift \
-    Sources/AwesomeTouchBar/PowerMode.swift \
     Sources/AwesomeTouchBar/main.swift \
     "$BUILD_DIR/DFRBridge.o" \
     -framework AppKit \
@@ -39,19 +38,15 @@ cp "Info.plist" "$CONTENTS_DIR/Info.plist"
 if [ -f "AppIcon.icns" ]; then
     cp "AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi
-echo "==> Packaging Power Mode..."
-POWER_RESOURCES="$RESOURCES_DIR/PowerMode"
-mkdir -p "$POWER_RESOURCES"
-cp PowerMode/apply_mode.sh PowerMode/install_helper.sh PowerMode/configure.command \
-    PowerMode/com.arthur.AwesomeTouchBar.ThermalController.plist \
-    PowerMode/com.arthur.AwesomeTouchBar.ThermalWatchdog.plist "$POWER_RESOURCES/"
+echo "==> Packaging Turbo Boost disable helper..."
+TURBO_RESOURCES="$RESOURCES_DIR/TurboBoostOff"
+mkdir -p "$TURBO_RESOURCES"
+cp TurboBoostOff/install.sh TurboBoostOff/disable_turbo.sh \
+    TurboBoostOff/com.arthur.TurboBoostOff.plist "$TURBO_RESOURCES/"
 if [[ "$(uname -m)" == x86_64 ]]; then
-    clang++ -std=c++11 -O2 -Wall -Wextra -isysroot "$SDK_PATH" PowerMode/mmioshift.mm \
-        -framework IOKit -framework CoreFoundation -o "$POWER_RESOURCES/mmioshift"
-    swiftc -O -sdk "$SDK_PATH" -import-objc-header Sources/ObjCBridge/include/DFRBridge.h \
-        PowerMode/ThermalPolicy.swift PowerMode/Controller/main.swift "$BUILD_DIR/DFRBridge.o" \
-        -framework AppKit -framework IOKit -o "$POWER_RESOURCES/thermal-controller"
-    cp -RX PowerMode/MMIOShift.kext PowerMode/VoltageShift.kext "$POWER_RESOURCES/"
+    clang++ -std=c++11 -O2 -Wall -Wextra -isysroot "$SDK_PATH" TurboBoostOff/disable_turbo.mm \
+        -framework IOKit -framework CoreFoundation -o "$TURBO_RESOURCES/disable-turbo"
+    cp -RX TurboBoostOff/VoltageShift.kext "$TURBO_RESOURCES/"
 fi
 echo "==> Cleaning AppleDouble files & signing app bundle (ad-hoc)..."
 dot_clean -m "$APP_DIR" || true

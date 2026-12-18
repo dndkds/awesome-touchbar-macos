@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD plist 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.arthur.fan100</string>
+
+    <!-- Режим читается из файла каждые 3 секунды: тап по модулю кулера в Touch Bar
+         пишет туда "auto", "max" или "set 4500". Запись в SMC разрешена только root,
+         поэтому приложение само менять обороты не может — только просит демона.
+         Значение сверяется с белым списком: файл в /var/tmp пишется от имени
+         пользователя, а исполняется командой от имени root. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>while :; do m=$(cat /var/tmp/atb_fan_mode 2&gt;/dev/null); case "$m" in max|auto|set\ [0-9][0-9][0-9][0-9]) : ;; *) m=max ;; esac; /usr/local/bin/fanctl $m &gt;/dev/null 2&gt;/tmp/fan100.err; rc=$?; if [ "$rc" != 0 ]; then echo "fanctl $m failed rc=$rc $(date '+%F %T')" &gt;&gt; /var/log/fan100.log; fi; sleep 3; done</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>

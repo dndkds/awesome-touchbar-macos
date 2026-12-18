@@ -18,21 +18,17 @@ if [ ! -d "$SCRIPT_DIR/AwesomeTouchBar.app" ]; then
     exit 1
 fi
 
-POWER_PAYLOAD="$SCRIPT_DIR/AwesomeTouchBar.app/Contents/Resources/PowerMode"
-LEGACY_RULE="/private/etc/sudoers.d/awesometouchbar-powermode"
-if [[ -f "$POWER_PAYLOAD/install_helper.sh" ]]; then
-    pm_default=N
-    if [[ -e "$LEGACY_RULE" ]]; then pm_default=Y; fi
-    read -r -p "Set up passwordless Power Mode switching? [default: $pm_default] " pm_ans
-    if [[ "${pm_ans:-$pm_default}" =~ ^[Yy]$ ]]; then
-        sudo /bin/bash "$POWER_PAYLOAD/install_helper.sh" install "$POWER_PAYLOAD"
-    elif [[ -e "$LEGACY_RULE" ]]; then
-        echo "==> Revoking existing Power Mode access..."
-        sudo /bin/bash "$POWER_PAYLOAD/install_helper.sh" revoke
+TURBO_PAYLOAD="$SCRIPT_DIR/AwesomeTouchBar.app/Contents/Resources/TurboBoostOff"
+TURBO_DAEMON="/Library/LaunchDaemons/com.arthur.TurboBoostOff.plist"
+if [[ -f "$TURBO_PAYLOAD/install.sh" ]]; then
+    turbo_default=N
+    if [[ -e "$TURBO_DAEMON" ]]; then turbo_default=Y; fi
+    read -r -p "Keep Turbo Boost disabled after every restart? [default: $turbo_default] " turbo_answer
+    if [[ "${turbo_answer:-$turbo_default}" =~ ^[Yy]$ ]]; then
+        sudo /bin/bash "$TURBO_PAYLOAD/install.sh" install "$TURBO_PAYLOAD"
+    elif [[ -e "$TURBO_DAEMON" ]]; then
+        sudo /bin/bash "$TURBO_PAYLOAD/install.sh" revoke
     fi
-elif [[ -e "$LEGACY_RULE" ]]; then
-    echo "Error: Power Mode installer is missing. Build or unpack the updated app before replacing it." >&2
-    exit 1
 fi
 
 echo "==> Copying AwesomeTouchBar.app to /Applications..."
